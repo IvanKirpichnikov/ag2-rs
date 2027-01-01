@@ -1,8 +1,8 @@
 # AG2 1.4.5 port status
 
-[Guide](guide.md) · [Русский](../ru/status.md) · [Upstream](https://github.com/ag2ai/ag2/tree/v1.4.5)
+[Guide](guide.md) · [Roadmap and issues](roadmap.md) · [Русский](../ru/status.md) · [Upstream](https://github.com/ag2ai/ag2/tree/v1.4.5)
 
-Version `0.1.0` is the first milestone. The workspace contains 24 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential check requires Python.
+Version `0.1.0` covers the first three stages of the roadmap. The workspace contains 24 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential checks require Python.
 
 | Area | Available | Coverage boundary |
 | --- | --- | --- |
@@ -19,8 +19,6 @@ Unrecognized events are preserved as `Event::Unknown`. Execution stops at unsupp
 
 ## Remaining work
 
-- Extend differential coverage to other event formats, errors, multimodal responses and interrupted calls.
-- Extend provider support and port A2A and ACP, remote collaboration and observability integrations.
-- Add real-time interfaces, voice workflows and the remaining user-facing tools from Python AG2.
+Each item in the [roadmap](roadmap.md) links to an issue with acceptance criteria. GitHub lists [open issues](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+is%3Aopen+label%3Aport-1.4.5) and [issues ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+is%3Aopen+label%3Aport-1.4.5+label%3Aready-for-agent).
 
 The `full` feature enables every available integration in this release. The packages have yet to be published to crates.io.

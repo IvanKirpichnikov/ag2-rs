@@ -1,6 +1,6 @@
 # AG2 for Rust
 
-[Русский](README.ru.md) · [Guide](docs/en/guide.md) · [Port status](docs/en/status.md)
+[Русский](README.ru.md) · [Guide](docs/en/guide.md) · [Port status](docs/en/status.md) · [Roadmap and issues](docs/en/roadmap.md)
 
 Build a typed conversational agent, give it Rust functions as tools, and delegate work to other agents. This is a work in progress targeting [AG2 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5). The library runs without Python. Its API and persistence contracts are still evolving.
 

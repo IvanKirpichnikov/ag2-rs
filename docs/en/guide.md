@@ -1,6 +1,6 @@
 # AG2 for Rust guide
 
-[Home](../../README.md) · [Port status](status.md) · [Русский](../ru/guide.md)
+[Home](../../README.md) · [Port status](status.md) · [Roadmap and issues](roadmap.md) · [Русский](../ru/guide.md)
 
 ## Conversations and types
 

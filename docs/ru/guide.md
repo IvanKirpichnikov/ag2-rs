@@ -1,6 +1,6 @@
 # Руководство по AG2 для Rust
 
-[Начало](../../README.ru.md) · [Статус переноса](status.md) · [English](../en/guide.md)
+[Начало](../../README.ru.md) · [Статус переноса](status.md) · [План и задачи](roadmap.md) · [English](../en/guide.md)
 
 ## Диалоги и типы
 
