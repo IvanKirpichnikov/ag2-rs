@@ -2,15 +2,15 @@
 
 [Home](../../README.md) · [Guide](guide.md) · [Port status](status.md) · [Русский](../ru/roadmap.md)
 
-**81 issues** · [31 completed](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [50 open](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [27 ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
+**81 issues** · [32 completed](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [49 open](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [26 ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
 
 The goal is to port the public workflows and persistence formats of [the `ag2` package in AG2 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2). The Rust library runs without Python. Differential tests use Python as the reference. Compatibility with the older `autogen` API has not been assessed separately.
 
-The checklist records the state of [revision `941d1ef`](https://github.com/IvanKirpichnikov/ag2-rs/tree/941d1ef) when the plan was written. Each entry links to one GitHub issue. Completed issues link to implementation evidence. Open issues list acceptance criteria and dependencies. Issue sizes vary, so counts do not measure feature parity.
+The initial assessment used [revision `941d1ef`](https://github.com/IvanKirpichnikov/ag2-rs/tree/941d1ef). Each entry links to one GitHub issue. Completed issues link to implementation evidence. Open issues list acceptance criteria and dependencies. Issue sizes vary, so counts do not measure feature parity.
 
 ## Where to start
 
-Start with reproducible builds and CI checks (#32) and event compatibility (#33). Once #33 is complete, work can begin on interrupted conversation recovery (#34). The A2A server and client (#59, #60) can proceed independently.
+The next issues with no outstanding dependencies are #33, #35, #36. Check the acceptance criteria in each issue and attach the results.
 
 Stages group work by area. Open dependencies determine the order. When closing an issue, update both checklists and the `ready-for-agent` label on newly unblocked work. [GitHub](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5) has the current status.
 
@@ -19,7 +19,7 @@ Stages group work by area. Open dependencies determine the order. When closing a
 | [1. Core, tools and offline testing](#1-core-tools-and-offline-testing) | 12 | 0 | 0 |
 | [2. Model clients](#2-model-clients) | 11 | 0 | 0 |
 | [3. Storage, collaboration and initial integrations](#3-storage-collaboration-and-initial-integrations) | 8 | 0 | 0 |
-| [4. Compatibility and reproducible checks](#4-compatibility-and-reproducible-checks) | 0 | 6 | 5 |
+| [4. Compatibility and reproducible checks](#4-compatibility-and-reproducible-checks) | 1 | 5 | 4 |
 | [5. Agent configuration, memory and background tasks](#5-agent-configuration-memory-and-background-tasks) | 0 | 10 | 6 |
 | [6. Model capabilities and built-in tools](#6-model-capabilities-and-built-in-tools) | 0 | 9 | 6 |
 | [7. Remote agents and client interfaces](#7-remote-agents-and-client-interfaces) | 0 | 13 | 5 |
@@ -76,7 +76,7 @@ State can survive a restart. The current `Hub` runs in process. Python interoper
 
 Start with checks on a clean machine and fixtures for the event format. Then exercise recovery at tool-call boundaries and verify that completed operations never run twice.
 
-- [ ] [#32 Run builds, tests and Rust 1.89 checks in CI](https://github.com/IvanKirpichnikov/ag2-rs/issues/32)
+- [x] [#32 Run builds, tests and Rust 1.89 checks in CI](https://github.com/IvanKirpichnikov/ag2-rs/issues/32)
 - [ ] [#33 Match lifecycle and error events with Python](https://github.com/IvanKirpichnikov/ag2-rs/issues/33)
 - [ ] [#34 Resume interrupted conversations across Python and Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/34) · after #33
 - [ ] [#35 Receive multimodal model output in full and as a stream](https://github.com/IvanKirpichnikov/ag2-rs/issues/35)
@@ -150,4 +150,4 @@ Before release, verify installation from a separate application and rehearse mig
 
 - [ ] [#79 Verify provider contracts with opt-in live model checks](https://github.com/IvanKirpichnikov/ag2-rs/issues/79)
 - [ ] [#80 Rehearse application and history migration from Python to Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/80) · after #34, #40
-- [ ] [#81 Verify downstream installation and prepare a compatibility report](https://github.com/IvanKirpichnikov/ag2-rs/issues/81) · after #32, #80
+- [ ] [#81 Verify downstream installation and prepare a compatibility report](https://github.com/IvanKirpichnikov/ag2-rs/issues/81) · after #80
