@@ -10,6 +10,28 @@ By default `reply.content` is a `String`. Use `.response_schema::<Answer>()` on 
 
 In the [multiplication example](../../crates/ag2/examples/agent.rs) the model requests a tool call, receives the product and replies. The next turn returns a `u32`. For your own script, enable `testing` and use `ag2::testing::{Step, TestConfig}`. Each conversation starts at the beginning of the script. Use `.persistent()` to share one cursor. Inspect the requests received by the model via `.requests()`.
 
+## History selection
+
+Before each model call, `Assembler` applies policies from left to right to copies of events and instructions. The next iteration after tool execution starts from full history again. Trimming and `transparent` notes stay out of persistent history.
+
+```rust
+use ag2::{Assembler, ConversationPolicy, SlidingWindowPolicy, TokenBudgetPolicy};
+
+let policies = Assembler::new()
+    .policy(ConversationPolicy)
+    .policy(SlidingWindowPolicy::new(24).transparent(true))
+    .policy(TokenBudgetPolicy::new(2_000));
+let preview = policies.assemble(&["Count".into()], &events).await?;
+let messages = preview.messages()?;
+let agent = agent.prompt("Count").assembler(policies);
+```
+
+- `ConversationPolicy` retains messages and tool events. The agent already filters telemetry before assembly. Add this step when inspecting an archive.
+- `SlidingWindowPolicy` counts events, including individual calls and results. A cut that excludes a call drops its result too. If no message survives, the window widens to include the last message or its tool round. Separate local and client batches of the active round stay together.
+- `TokenBudgetPolicy` works from the end. Each text part contributes one token per four characters by default, rounded down. Adjust this with `chars_per_token`. Image and audio inputs cost 1000, video and document inputs 2000, and a response file 1000. Individual dispatch records use an approximate compact representation that can differ for binary data and errors. The estimate excludes system instructions and schemas. The latest round can exceed the target. Use `Limits` to control spending.
+
+`Agent::policy`, `RunOptions::policy` and `PluginSession::policy` add steps in that order. Custom implementations of `AssemblyPolicy` can read Froodi dependencies with `AssemblyContext::get` during execution. Standalone previews have no request scope. Inspect `TestConfig::requests()` for actual calls including schemas and settings. The [example](../../crates/ag2/examples/assembly.rs) prints the request after a two-tool round.
+
 ## Turn context
 
 `RunOptions` configures the agent, a conversation handle or a single run. Each layer overrides only the fields it supplies. Here the first turn uses `ru` and 128 tokens, the second gets `it` and 512 tokens, and a fresh conversation starts with `en`.
@@ -502,6 +524,7 @@ target/compat-env/bin/python tests/compatibility/compare_spec.py
 target/compat-env/bin/python tests/compatibility/compare_human.py
 target/compat-env/bin/python tests/compatibility/compare_tasks.py
 target/compat-env/bin/python tests/compatibility/compare_background.py
+target/compat-env/bin/python tests/compatibility/compare_assembly.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

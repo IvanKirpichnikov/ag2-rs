@@ -10,6 +10,28 @@
 
 В [примере с умножением](../../crates/ag2/examples/agent.rs) модель запрашивает инструмент, получает число и отвечает. Следующая реплика возвращает `u32`. Для собственного сценария включите `testing` и используйте `ag2::testing::{Step, TestConfig}`. Каждый диалог читает сценарий с начала. Вызов `.persistent()` создаёт общий курсор. Метод `.requests()` возвращает запросы, которые получила модель.
 
+## Отбор истории
+
+Перед каждым обращением к модели `Assembler` применяет политики слева направо к копии событий и инструкций. Новая итерация после вызова инструментов снова начинается с полной истории. В журнал не попадают ни сокращения, ни пояснения `transparent`.
+
+```rust
+use ag2::{Assembler, ConversationPolicy, SlidingWindowPolicy, TokenBudgetPolicy};
+
+let policies = Assembler::new()
+    .policy(ConversationPolicy)
+    .policy(SlidingWindowPolicy::new(24).transparent(true))
+    .policy(TokenBudgetPolicy::new(2_000));
+let preview = policies.assemble(&["Count".into()], &events).await?;
+let messages = preview.messages()?;
+let agent = agent.prompt("Count").assembler(policies);
+```
+
+- `ConversationPolicy` оставляет реплики и события инструментов. В запущенном агенте служебные события уже отфильтрованы. При просмотре архива можно явно добавить этот шаг.
+- `SlidingWindowPolicy` считает события, включая отдельные вызовы и результаты. Если граница отрезала вызов, его результат тоже исключается. Если модели нечего отправить, окно расширяется до последней реплики или связанного пакета. Части активного пакета локальных и клиентских результатов остаются вместе.
+- `TokenBudgetPolicy` идёт с конца. По умолчанию каждые четыре символа одной текстовой части дают один токен, остаток отбрасывается. Оценку можно настроить через `chars_per_token`. Изображение и аудио стоят 1000, видео и документ 2000, файл ответа 1000. Отдельные уведомления инструментов оцениваются по компактному представлению, которое может отличаться для бинарных данных и ошибок. Системные инструкции и схемы не входят в оценку. Последний пакет может превысить ориентир. Для ограничений на расход используйте `Limits`.
+
+`Agent::policy`, `RunOptions::policy` и `PluginSession::policy` добавляют шаги в этом порядке. Собственная реализация `AssemblyPolicy` может читать зависимости Froodi через `AssemblyContext::get` во время запуска. У автономного предпросмотра нет области запроса. Для проверки реального вызова вместе со схемами и настройками откройте `TestConfig::requests()`. [Пример](../../crates/ag2/examples/assembly.rs) печатает запрос после двух вызовов инструментов.
+
 ## Контекст реплики
 
 `RunOptions` задаёт значения для агента, конкретного дескриптора диалога или отдельного запуска. Каждый следующий уровень переопределяет только указанные поля. В примере первая реплика использует `ru` и лимит 128, вторая получает `it` и лимит 512. Новый диалог с этим агентом начнётся с `en`.
@@ -503,6 +525,7 @@ target/compat-env/bin/python tests/compatibility/compare_spec.py
 target/compat-env/bin/python tests/compatibility/compare_human.py
 target/compat-env/bin/python tests/compatibility/compare_tasks.py
 target/compat-env/bin/python tests/compatibility/compare_background.py
+target/compat-env/bin/python tests/compatibility/compare_assembly.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

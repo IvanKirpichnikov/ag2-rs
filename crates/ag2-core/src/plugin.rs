@@ -75,6 +75,7 @@ pub enum PluginExit {
 
 #[derive(Default)]
 struct Contributions {
+    assembler: crate::Assembler,
     prompt: Vec<String>,
     tools: Vec<RegisteredTool>,
     dynamic: Vec<Discover>,
@@ -89,6 +90,11 @@ pub struct PluginSession {
 impl PluginSession {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Add a policy to this invocation only, after the agent's policies.
+    pub fn policy(mut self, policy: impl crate::AssemblyPolicy) -> Self {
+        self.contributions.assembler.push(policy);
+        self
     }
     pub fn prompt(mut self, text: impl Into<String>) -> Self {
         self.contributions.prompt.push(text.into());
@@ -197,6 +203,13 @@ impl ActivePlugins {
             .and_then(|ctx| ctx.event.take())
             .map(Arc::unwrap_or_clone)
             .unwrap_or_else(|| Event::request(input))
+    }
+    pub fn assembler(&self, base: &crate::Assembler) -> crate::Assembler {
+        let mut pipeline = base.clone();
+        for (_, contributions) in &self.active {
+            pipeline.extend(&contributions.assembler);
+        }
+        pipeline
     }
     pub fn prompts(&self) -> impl Iterator<Item = String> + '_ {
         self.active

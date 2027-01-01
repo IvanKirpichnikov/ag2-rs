@@ -1,5 +1,8 @@
 //! Typed model, execution and persistence contracts for AG2.
 #![forbid(unsafe_code)]
+mod assembly;
+mod sizing;
+pub use assembly::*;
 mod context;
 pub use context::*;
 mod event;

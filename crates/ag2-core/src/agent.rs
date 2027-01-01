@@ -231,6 +231,13 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
         self.config_mut().options.extend(options);
         self
     }
+    /// Apply this policy to a copy of the input before each model request.
+    pub fn policy(self, policy: impl AssemblyPolicy) -> Self {
+        self.options(RunOptions::new().policy(policy))
+    }
+    pub fn assembler(self, assembler: Assembler) -> Self {
+        self.options(RunOptions::new().assembler(assembler))
+    }
     /// Append trusted guidance while preserving the original system prompt.
     pub fn append_prompt(mut self, text: impl AsRef<str>) -> Self {
         if !text.as_ref().is_empty() {

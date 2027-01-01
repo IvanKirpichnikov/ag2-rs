@@ -30,6 +30,7 @@ struct Declaration {
 pub struct RunOptions {
     declarations: Vec<Declaration>,
     plugins: Vec<crate::Plugin>,
+    assembler: crate::Assembler,
     pub(crate) human: Option<crate::HumanInputHandler>,
     pub(crate) max_output_tokens: Option<u64>,
     prompt: Option<String>,
@@ -47,6 +48,15 @@ impl RunOptions {
     /// Append a run-scoped plugin after those installed at earlier levels.
     pub fn plugin(mut self, plugin: crate::Plugin) -> Self {
         self.plugins.push(plugin);
+        self
+    }
+    /// Append to the assembly pipeline, after policies from earlier levels.
+    pub fn policy(mut self, policy: impl crate::AssemblyPolicy) -> Self {
+        self.assembler.push(policy);
+        self
+    }
+    pub fn assembler(mut self, assembler: crate::Assembler) -> Self {
+        self.assembler.extend(&assembler);
         self
     }
     pub fn variable(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
@@ -82,6 +92,7 @@ impl RunOptions {
     pub(crate) fn extend(&mut self, other: Self) {
         self.declarations.extend(other.declarations);
         self.plugins.extend(other.plugins);
+        self.assembler.extend(&other.assembler);
         if other.human.is_some() {
             self.human = other.human;
         }
@@ -129,6 +140,7 @@ impl RunOptions {
         }
         Ok(RunContext {
             plugins: self.plugins.clone(),
+            assembler: self.assembler.clone(),
             human: self.human.clone(),
             variables: Variables(Arc::new(RwLock::new(bindings))),
             max_output_tokens: self.max_output_tokens,
@@ -203,6 +215,7 @@ impl Variables {
 
 pub(crate) struct RunContext {
     pub plugins: Vec<crate::Plugin>,
+    pub assembler: crate::Assembler,
     pub human: Option<crate::HumanInputHandler>,
     pub variables: Variables,
     pub max_output_tokens: Option<u64>,

@@ -302,7 +302,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                 self.record(&mut events, fresh).await?;
             }
         }
-        let mut messages = Event::messages(&events)?;
+        let assembler = plugins.assembler(&self.context.assembler);
         let mut fragments = Vec::new();
         if let Some(prompt) = &self.context.prompt {
             fragments.push(prompt.clone());
@@ -332,10 +332,15 @@ impl<D: Send + 'static> Turn<'_, D> {
             fragments.extend(plugins.prompts());
         }
         fragments.extend(output.system_prompt());
-        let prompt = fragments.join("\n");
-        if !prompt.is_empty() {
-            messages.insert(0, Message::new(Role::System, prompt));
-        }
+        // Without policies, extend messages incrementally as tools complete.
+        // Otherwise derive a fresh view from the full transcript on every call.
+        let mut messages = if assembler.is_empty() {
+            let mut messages = Event::messages(&events)?;
+            crate::assembly::instructions(&mut messages, &fragments);
+            Some(messages)
+        } else {
+            None
+        };
         let schema = output.json_schema().cloned();
         loop {
             if let Some(batch) = crate::replay::trigger(&events)
@@ -357,12 +362,28 @@ impl<D: Send + 'static> Turn<'_, D> {
                 });
             }
             if let Some(request) = self.background_inbox(&events).await?.drain() {
-                messages.extend(Event::messages(std::slice::from_ref(&request))?);
+                if let Some(messages) = &mut messages {
+                    messages.extend(Event::messages(std::slice::from_ref(&request))?);
+                }
                 self.record(&mut events, vec![request]).await?;
             }
             let round = plugins.round(cfg, scope, &events).await?;
             let request = ModelRequest {
-                messages: messages.clone(),
+                messages: match &messages {
+                    Some(messages) => messages.clone(),
+                    None => {
+                        let view = Assembly {
+                            prompts: fragments.clone(),
+                            events: events
+                                .iter()
+                                .filter(|e| crate::assembly::conversational(e))
+                                .cloned()
+                                .collect(),
+                        };
+                        let ctx = AssemblyContext::new(self.id(), &cfg.name, scope);
+                        assembler.apply(view, &ctx).await?.into_messages()?
+                    }
+                },
                 tools: round.schemas(),
                 response_schema: schema.clone(),
                 max_output_tokens: self.context.max_output_tokens,
@@ -441,7 +462,9 @@ impl<D: Send + 'static> Turn<'_, D> {
             }
             self.batch(&mut events, &round, budget, &mut errors, None, false)
                 .await?;
-            messages.extend(Event::messages(&events[previous..])?);
+            if let Some(messages) = &mut messages {
+                messages.extend(Event::messages(&events[previous..])?);
+            }
         }
     }
 
