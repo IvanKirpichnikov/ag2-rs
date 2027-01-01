@@ -2,7 +2,6 @@ use crate::execution::Turn;
 use crate::*;
 use froodi::DefaultScope;
 use froodi::async_impl::{Container, TypedContainer};
-use futures::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -95,7 +94,8 @@ pub(crate) struct Config {
     pub approval: Option<ApprovalService>,
     pub inheritance: Inheritance,
     pub child_failure: ChildFailure,
-    pub max_output_tokens: Option<u64>,
+    pub options: RunOptions,
+    pub dynamic_prompts: Vec<DynamicPrompt>,
 }
 impl Config {
     pub fn is_client_tool(&self, name: &str) -> bool {
@@ -162,7 +162,8 @@ impl<P: Provider> Agent<String, P> {
             inheritance: Default::default(),
             child_failure: Default::default(),
             recovery: Default::default(),
-            max_output_tokens: None,
+            options: RunOptions::default(),
+            dynamic_prompts: vec![],
             approval: None,
         };
         Self {
@@ -190,6 +191,23 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
     }
     pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
         self.config_mut().prompt = prompt.into();
+        self
+    }
+    /// Evaluate once per run in the Froodi request scope, before the first
+    /// model call. Only names in `variables` are available to this callback.
+    pub fn dynamic_prompt<F, Fut>(mut self, variables: &[&str], render: F) -> Self
+    where
+        F: Fn(PromptContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String, Error>> + Send + 'static,
+    {
+        self.config_mut()
+            .dynamic_prompts
+            .push(DynamicPrompt::new(variables, render));
+        self
+    }
+    /// Configure application defaults. A conversation and a single run may override them.
+    pub fn options(mut self, options: RunOptions) -> Self {
+        self.config_mut().options.extend(options);
         self
     }
     /// Append trusted guidance while preserving the original system prompt.
@@ -264,7 +282,7 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
         self
     }
     pub fn max_output_tokens(mut self, limit: u64) -> Self {
-        self.config_mut().max_output_tokens = Some(limit);
+        self.config_mut().options.max_output_tokens = Some(limit);
         self
     }
     pub fn concurrency(mut self, policy: Concurrency) -> Self {
@@ -437,6 +455,10 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
                         conversation: &conversation,
                         bus: conversation.config.bus.clone(),
                         owner: Some(&req.context.scope),
+                        context: conversation
+                            .config
+                            .options
+                            .resolve(Some(&req.context.variables))?,
                     };
                     let reply = turn
                         .execute(
@@ -481,6 +503,12 @@ pub(crate) enum Start {
     Recover,
 }
 impl<D: Send + 'static> Conversation<D> {
+    /// Apply defaults to this handle and its replies. Sibling handles and
+    /// the agent recipe keep their own configuration.
+    pub fn options(mut self, options: RunOptions) -> Self {
+        Arc::make_mut(&mut self.config).options.extend(options);
+        self
+    }
     pub fn id(&self) -> &str {
         &self.session.id
     }
@@ -510,37 +538,21 @@ impl<D: Send + 'static> Conversation<D> {
         start: Start,
         output: ResponseSchema<O>,
     ) -> AgentRun<O, D> {
-        let conversation = self.clone();
-        let token = CancellationToken::new();
-        let cancel = token.clone();
         let bus = Arc::new(RunEvents {
             upstream: self.config.bus.clone(),
             local: MemoryEventBus::default(),
         });
-        let events = Arc::downgrade(&bus);
-        let future = Box::pin(async move {
-            let budget = Budget::new(
-                conversation.config.limits.clone(),
-                UsageTarget {
-                    id: conversation.id().into(),
-                    agent: conversation.config.name.clone(),
-                    task: None,
-                    bus: bus.clone(),
-                    history: conversation.config.history.clone(),
-                },
-            );
-            let turn = Turn {
-                conversation: &conversation,
-                bus,
-                owner: None,
-            };
-            turn.execute(start, budget, cancel, &output).await
-        });
         AgentRun {
             conversation: self.clone(),
-            token,
-            events,
-            future: Some(future),
+            token: CancellationToken::new(),
+            events: Arc::downgrade(&bus),
+            pending: Some(Box::new(PendingRun {
+                conversation: self.clone(),
+                start,
+                bus,
+                output,
+                options: RunOptions::new(),
+            })),
             handle: None,
             detached: false,
         }
@@ -643,8 +655,11 @@ impl<D: Send + 'static> Conversation<D> {
     ) -> Result<AgentReply<D>, Error> {
         self.client_results_run(results).result().await
     }
+    pub fn recover_run(&self) -> AgentRun<D> {
+        self.launch(Start::Recover)
+    }
     pub async fn recover(&self) -> Result<AgentReply<D>, Error> {
-        self.launch(Start::Recover).result().await
+        self.recover_run().result().await
     }
 }
 pub struct AgentReply<O = String, D = O> {
@@ -659,6 +674,8 @@ pub struct AgentReply<O = String, D = O> {
     pub usage_report: UsageReport,
     pub conversation: Conversation<D>,
     pub tool_errors: Vec<Error>,
+    /// Values after tools and response handlers have run. Not persisted to history.
+    pub variables: Variables,
 }
 impl<O, D: Send + 'static> AgentReply<O, D> {
     pub async fn ask_with<T: Send + 'static>(
@@ -686,13 +703,20 @@ impl<O, D: Send + 'static> AgentReply<O, D> {
 }
 type RunResult<O, D> = Result<AgentReply<O, D>, Error>;
 type Join<O, D> = tokio::task::JoinHandle<RunResult<O, D>>;
+struct PendingRun<O, D> {
+    conversation: Conversation<D>,
+    start: Start,
+    bus: Arc<RunEvents>,
+    output: ResponseSchema<O>,
+    options: RunOptions,
+}
 /// Subscribe before starting. Dropping this handle signals cancellation unless detached.
 #[must_use]
 pub struct AgentRun<O = String, D = O> {
     pub conversation: Conversation<D>,
     token: CancellationToken,
     events: Weak<RunEvents>,
-    future: Option<BoxFuture<'static, RunResult<O, D>>>,
+    pending: Option<Box<PendingRun<O, D>>>,
     handle: Option<Join<O, D>>,
     detached: bool,
 }
@@ -714,9 +738,47 @@ impl<O: Send + 'static, D: Send + 'static> AgentRun<O, D> {
                 .await
         }
     }
+    /// Override this run only, before start. The next reply uses the conversation defaults.
+    pub fn options(mut self, options: RunOptions) -> Result<Self, Error> {
+        self.pending
+            .as_mut()
+            .ok_or_else(|| Error::Config("run already started".into()))?
+            .options
+            .extend(options);
+        Ok(self)
+    }
     pub fn start(&mut self) {
-        if let Some(future) = self.future.take() {
-            self.handle = Some(tokio::spawn(future));
+        if let Some(pending) = self.pending.take() {
+            let cancel = self.token.clone();
+            self.handle = Some(tokio::spawn(async move {
+                let PendingRun {
+                    conversation,
+                    start,
+                    bus,
+                    output,
+                    options,
+                } = *pending;
+                let mut defaults = conversation.config.options.clone();
+                defaults.extend(options);
+                let context = defaults.resolve(None)?;
+                let budget = Budget::new(
+                    conversation.config.limits.clone(),
+                    UsageTarget {
+                        id: conversation.id().into(),
+                        agent: conversation.config.name.clone(),
+                        task: None,
+                        bus: bus.clone(),
+                        history: conversation.config.history.clone(),
+                    },
+                );
+                let turn = Turn {
+                    conversation: &conversation,
+                    bus,
+                    owner: None,
+                    context,
+                };
+                turn.execute(start, budget, cancel, &output).await
+            }));
         }
     }
     pub async fn result(mut self) -> RunResult<O, D> {

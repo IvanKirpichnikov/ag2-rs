@@ -10,6 +10,32 @@ By default `reply.content` is a `String`. Use `.response_schema::<Answer>()` on 
 
 In the [multiplication example](../../crates/ag2/examples/agent.rs) the model requests a tool call, receives the product and replies. The next turn returns a `u32`. For your own script, enable `testing` and use `ag2::testing::{Step, TestConfig}`. Each conversation starts at the beginning of the script. Use `.persistent()` to share one cursor. Inspect the requests received by the model via `.requests()`.
 
+## Turn context
+
+`RunOptions` configures the agent, a conversation handle or a single run. Each layer overrides only the fields it supplies. Here the first turn uses `ru` and 128 tokens, the second gets `it` and 512 tokens, and a fresh conversation starts with `en`.
+
+```rust
+use ag2::{Agent, RunOptions};
+
+let agent = Agent::new("desk", model)
+    .options(RunOptions::new().variable("lang", "en").max_output_tokens(512))
+    .dynamic_prompt(&["lang"], |ctx| async move {
+        let lang = ctx.variable("lang").and_then(|v| v.as_str()).unwrap_or("en");
+        Ok(format!("Answer in {lang}"))
+    });
+let chat = agent.conversation()?.options(RunOptions::new().variable("lang", "it"));
+let reply = chat.run("Hello")
+    .options(RunOptions::new().variable("lang", "ru").max_output_tokens(128))?
+    .result().await?;
+let next = reply.ask("Ciao").await?;
+```
+
+`dynamic_prompt` receives the triggering `ctx.event`, earlier `ctx.instructions`, the output limit and only the named variables. Resolve services in Froodi's Request scope via `ctx.get::<Service>().await`. Fragments run in order once per run, including each new `reply.ask`. All model calls in a tool loop reuse the rendered text. `RunOptions::prompt` replaces static and dynamic instructions. Output schema guidance always comes last.
+
+The [delegation example](../../crates/ag2/examples/context.rs) changes `ctx.variables` from a tool. `VariableScope::Local` stays with the parent, `Copied` passes an independent copy by default and `Shared` lets children update a common binding. Only the root can declare shared variables. Synchronize compound updates across parallel tools, for example through a Froodi service. Children retain their own model settings.
+
+Each run starts with fresh bindings. Read final values through `reply.variables`. History omits variables and system instructions. Supply the desired options again when recovering. The prefixes `ag:` and `a2a:` are reserved. Build instructions and options from trusted data only. The model sees everything returned by the prompt callback.
+
 ## Response schemas and transformations
 
 `response_schema::<T>()` sends the JSON schema as a native model option. For a provider that accepts instructions only, use `PromptedSchema::<T>::new()`. It appends the schema to the system message and leaves the request's `response_schema` empty. Use `.template("Return JSON matching {schema}")` for custom wording. Rust validates both modes during deserialization.
@@ -325,6 +351,7 @@ target/compat-env/bin/python tests/compatibility/compare_replay.py
 target/compat-env/bin/python tests/compatibility/compare_media.py
 target/compat-env/bin/python tests/compatibility/compare_usage.py
 target/compat-env/bin/python tests/compatibility/compare_responses.py
+target/compat-env/bin/python tests/compatibility/compare_context.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

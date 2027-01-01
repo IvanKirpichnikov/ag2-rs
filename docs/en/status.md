@@ -10,6 +10,7 @@ Development of version `0.1.0` follows the [port roadmap](roadmap.md). The works
 | [Model media](guide.md#multimodal-replies) | `reply.parts`, streaming, history and Python round trips | Local Gemini, Vertex AI, OpenAI and Mistral fixtures. Python records without layout metadata yield text first, then files |
 | [Usage](guide.md#token-usage) | `UsageReport` by request, conversation, model and child agent | Source `UsageEvent` records, including cache and thinking counters. Whole tokens. Older responses without accounting events are excluded |
 | [Response contracts](guide.md#response-schemas-and-transformations) | Native schemas, `PromptedSchema`, `map` and async `then` with Froodi | Per conversation or per run. Supply a one-run handler again after interruptions |
+| [Turn context](guide.md#turn-context) | Dynamic instructions, Froodi, agent, conversation and run options | Three variable scopes across delegations. Each turn gets a fresh context |
 | Tools | `#[tool]`, `Tool`, Froodi, Tower layers, limits, approvals and recovery | Rust checks input and result types. Missing tool dependencies surface at invocation |
 | Models | OpenAI Responses and Chat Completions, Anthropic, Gemini, Ollama, Mistral, xAI, Z.ai, DashScope, Vertex AI, Bedrock and TypeSafe | HTTP tests with local fixtures including SSE, NDJSON and AWS EventStream. Live models and accounts remain unverified |
 | Storage | Memory, Unix files, Redis, Pub/Sub and JSONL logs | Use one conversation owner for ordinary turns. Atomic approval consumption specifically prevents duplicate decisions |

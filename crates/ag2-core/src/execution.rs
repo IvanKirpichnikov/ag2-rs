@@ -16,6 +16,7 @@ pub(crate) struct Turn<'a, D> {
     pub conversation: &'a Conversation<D>,
     pub bus: Arc<dyn EventBus>,
     pub owner: Option<&'a Scope>,
+    pub context: RunContext,
 }
 impl<D> std::ops::Deref for Turn<'_, D> {
     type Target = Conversation<D>;
@@ -265,13 +266,37 @@ impl<D: Send + 'static> Turn<'_, D> {
             }
         }
         let mut messages = Event::messages(&events)?;
-        let mut prompt = cfg.prompt.clone();
-        if let Some(instruction) = output.system_prompt() {
-            if !prompt.is_empty() {
-                prompt.push('\n');
+        let mut fragments = Vec::new();
+        if let Some(prompt) = &self.context.prompt {
+            fragments.push(prompt.clone());
+        } else {
+            if !cfg.prompt.is_empty() {
+                fragments.push(cfg.prompt.clone());
             }
-            prompt.push_str(&instruction);
+            if !cfg.dynamic_prompts.is_empty() {
+                let event = Arc::new(
+                    crate::replay::trigger(&events)
+                        .ok_or_else(|| Error::Config("no trigger event".into()))?
+                        .clone(),
+                );
+                for prompt in &cfg.dynamic_prompts {
+                    let text = prompt
+                        .render(
+                            event.clone(),
+                            self.id(),
+                            scope,
+                            &self.context,
+                            &fragments.join("\n"),
+                        )
+                        .await?;
+                    if !text.is_empty() {
+                        fragments.push(text);
+                    }
+                }
+            }
         }
+        fragments.extend(output.system_prompt());
+        let prompt = fragments.join("\n");
         if !prompt.is_empty() {
             messages.insert(0, Message::new(Role::System, prompt));
         }
@@ -283,7 +308,10 @@ impl<D: Send + 'static> Turn<'_, D> {
             {
                 self.record(&mut events, vec![event]).await?;
                 return Ok(AgentReply {
-                    content: output.validate(&body, &metadata, self.id(), scope).await?,
+                    content: output
+                        .validate(&body, &metadata, self.id(), scope, &self.context.variables)
+                        .await?,
+                    variables: self.context.variables.clone(),
                     parts: vec![Input::text(&body)],
                     body,
                     metadata,
@@ -297,7 +325,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                 messages: messages.clone(),
                 tools: tools.clone(),
                 response_schema: schema.clone(),
-                max_output_tokens: cfg.max_output_tokens,
+                max_output_tokens: self.context.max_output_tokens,
             };
             let reservation = budget.reserve((cfg.bound)(&request))?;
             let response = cfg
@@ -348,8 +376,15 @@ impl<D: Send + 'static> Turn<'_, D> {
             if response.tool_calls.is_empty() {
                 return Ok(AgentReply {
                     content: output
-                        .validate(&response.content, &response.metadata, self.id(), scope)
+                        .validate(
+                            &response.content,
+                            &response.metadata,
+                            self.id(),
+                            scope,
+                            &self.context.variables,
+                        )
                         .await?,
+                    variables: self.context.variables.clone(),
                     parts: if response.parts.is_empty() && !response.content.is_empty() {
                         vec![Input::text(&response.content)]
                     } else {
@@ -536,6 +571,7 @@ impl<D: Send + 'static> Turn<'_, D> {
         let action = scope.child(DefaultScope::Action)?;
         let context = Context {
             call_id: call.id.clone(),
+            variables: self.context.variables.clone(),
             conversation_id: self.id().to_owned(),
             container: action.container.clone(),
             scope: action.clone(),

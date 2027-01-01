@@ -10,6 +10,32 @@
 
 В [примере с умножением](../../crates/ag2/examples/agent.rs) модель запрашивает инструмент, получает число и отвечает. Следующая реплика возвращает `u32`. Для собственного сценария включите `testing` и используйте `ag2::testing::{Step, TestConfig}`. Каждый диалог читает сценарий с начала. Вызов `.persistent()` создаёт общий курсор. Метод `.requests()` возвращает запросы, которые получила модель.
 
+## Контекст реплики
+
+`RunOptions` задаёт значения для агента, конкретного дескриптора диалога или отдельного запуска. Каждый следующий уровень переопределяет только указанные поля. В примере первая реплика использует `ru` и лимит 128, вторая получает `it` и лимит 512. Новый диалог с этим агентом начнётся с `en`.
+
+```rust
+use ag2::{Agent, RunOptions};
+
+let agent = Agent::new("desk", model)
+    .options(RunOptions::new().variable("lang", "en").max_output_tokens(512))
+    .dynamic_prompt(&["lang"], |ctx| async move {
+        let lang = ctx.variable("lang").and_then(|v| v.as_str()).unwrap_or("en");
+        Ok(format!("Answer in {lang}"))
+    });
+let chat = agent.conversation()?.options(RunOptions::new().variable("lang", "it"));
+let reply = chat.run("Hello")
+    .options(RunOptions::new().variable("lang", "ru").max_output_tokens(128))?
+    .result().await?;
+let next = reply.ask("Ciao").await?;
+```
+
+`dynamic_prompt` получает текущее событие `ctx.event`, уже собранные инструкции `ctx.instructions`, лимит вывода и только перечисленные переменные. Сервисы предоставляет `ctx.get::<Service>().await` из области Froodi Request. Фрагменты вычисляются по порядку один раз за запуск, в том числе при новом `reply.ask`. Между вызовами инструментов внутри запуска текст сохраняется. `RunOptions::prompt` заменяет статическую и динамическую части. Инструкция схемы ответа всегда добавляется последней.
+
+В [примере делегирования](../../crates/ag2/examples/context.rs) инструмент меняет `ctx.variables`. У `VariableScope::Local` значение остаётся у родителя, `Copied` передаёт независимую копию по умолчанию, `Shared` позволяет дочерним агентам обновить общую переменную. Только корневой агент объявляет общие переменные. Составные изменения из параллельных инструментов требуют синхронизации, например через сервис Froodi. Настройки модели дочерний агент берёт у себя.
+
+Каждый запуск создаёт независимый набор значений. Итог доступен через `reply.variables`. История не хранит переменные или инструкции. При восстановлении передавайте нужные настройки заново. Префиксы `ag:` и `a2a:` зарезервированы. Создавайте инструкции и настройки только из доверенных данных. Всё, что возвращает обработчик подсказки, увидит модель.
+
 ## Схема и преобразование ответа
 
 `response_schema::<T>()` передаёт схему в параметры запроса модели. Если модель принимает только инструкции, выберите `PromptedSchema::<T>::new()`. Схема добавится в системное сообщение, а поле `response_schema` в запросе останется пустым. Для своей формулировки используйте `.template("Верни JSON по схеме {schema}")`. В обоих случаях Rust проверяет ответ при десериализации.
@@ -325,6 +351,7 @@ target/compat-env/bin/python tests/compatibility/compare_replay.py
 target/compat-env/bin/python tests/compatibility/compare_media.py
 target/compat-env/bin/python tests/compatibility/compare_usage.py
 target/compat-env/bin/python tests/compatibility/compare_responses.py
+target/compat-env/bin/python tests/compatibility/compare_context.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

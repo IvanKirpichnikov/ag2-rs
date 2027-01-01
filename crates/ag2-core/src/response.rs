@@ -76,6 +76,7 @@ impl std::error::Error for ResponseError {}
 pub struct ResponseContext {
     pub conversation_id: Arc<str>,
     pub metadata: Arc<Value>,
+    pub variables: crate::Variables,
     body: Arc<str>,
     container: Container,
 }
@@ -183,11 +184,13 @@ impl<T: Send + 'static> ResponseSchema<T> {
         metadata: &Value,
         id: &str,
         scope: &Scope,
+        variables: &crate::Variables,
     ) -> Result<T, Error> {
         let ctx = ResponseContext {
             body: body.into(),
             conversation_id: id.into(),
             metadata: Arc::new(metadata.clone()),
+            variables: variables.clone(),
             container: scope.container.clone(),
         };
         Ok((self.decoder)(ctx).await?)

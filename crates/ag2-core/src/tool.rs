@@ -15,6 +15,7 @@ use tower::{ServiceExt, service_fn, util::BoxCloneSyncService};
 pub struct Context {
     pub conversation_id: String,
     pub call_id: String,
+    pub variables: crate::Variables,
     pub container: Container,
     pub(crate) scope: Arc<Scope>,
     pub(crate) parent: AgentContext,
