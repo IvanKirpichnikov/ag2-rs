@@ -54,6 +54,9 @@ let reply = agent.ask([
 | [`ag2-dashscope`](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-dashscope) | `DashScopeConfig` | `DASHSCOPE_API_KEY` |
 | [`ag2-vertexai`](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/generateContent) | `VertexAIConfig` | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_OAUTH_ACCESS_TOKEN` |
 | [`ag2-bedrock`](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) | `BedrockConfig` | `AWS_REGION`, [`AWS_BEARER_TOKEN_BEDROCK`](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html) |
+| [`ag2-typesafe`](https://github.com/typesafe-docs/typesafeai/blob/main/docs/09-api-reference.md) | `TypeSafeConfig` | `TYPESAFE_API_KEY` |
+
+Для классификации передайте `TypeSafeConfig::default()`, добавьте `.prompt("Нужно ли срочно ответить?")` и `.response_schema::<bool>()`. Можно описать несколько вопросов полями структуры с комментариями `///`. Поддерживаются строки из перечисления, числа от 0 до 1 с ограничениями в схеме, оценки по описанным уровням и `BoundingBox` с изображением PNG или JPEG. Инструменты и потоковый режим для этого провайдера недоступны.
 
 Для каждого провайдера есть отдельная фича. Например, `features = ["mistral"]` подключает `ag2-mistral`. Mistral принимает изображения, документы и ссылки на файлы по ID. xAI работает через HTTP Chat Completions с текстом и изображениями пользователя. Для Z.ai схема ответа передаётся в системном сообщении в режиме JSON. Этот адаптер принимает текст и данные JSON, поддерживает `.thinking(false)` и `.tool_stream(true)`. DashScope использует нативный мультимодальный API для текста и изображений. Укажите адрес своего региона и рабочей области до `/api/v1` включительно через `.base_url(...)`.
 

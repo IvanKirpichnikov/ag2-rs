@@ -56,6 +56,8 @@ pub mod config {
     pub use ag2_ollama::OllamaConfig;
     #[cfg(feature = "openai")]
     pub use ag2_openai::{OpenAICompletionsConfig, OpenAIResponsesConfig};
+    #[cfg(feature = "typesafe")]
+    pub use ag2_typesafe::{BoundingBox, TypeSafeConfig};
     #[cfg(feature = "vertexai")]
     pub use ag2_vertexai::VertexAIConfig;
     #[cfg(feature = "xai")]

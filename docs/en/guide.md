@@ -54,6 +54,9 @@ Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::
 | [`ag2-dashscope`](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-dashscope) | `DashScopeConfig` | `DASHSCOPE_API_KEY` |
 | [`ag2-vertexai`](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/generateContent) | `VertexAIConfig` | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_OAUTH_ACCESS_TOKEN` |
 | [`ag2-bedrock`](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) | `BedrockConfig` | `AWS_REGION`, [`AWS_BEARER_TOKEN_BEDROCK`](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html) |
+| [`ag2-typesafe`](https://github.com/typesafe-docs/typesafeai/blob/main/docs/09-api-reference.md) | `TypeSafeConfig` | `TYPESAFE_API_KEY` |
+
+For classification use `TypeSafeConfig::default()`, `.prompt("Is this urgent?")` and `.response_schema::<bool>()`. A struct with documented fields (`///`) asks multiple questions together. The adapter also handles string enums, numbers constrained to 0 through 1, documented score levels and `BoundingBox` with a PNG or JPEG. TypeSafe does not run tools or stream output.
 
 Each provider has a separate feature. For example, `features = ["mistral"]` selects `ag2-mistral`. Mistral accepts images, documents and file IDs. xAI uses HTTP Chat Completions with text and user images. Z.ai uses JSON mode with the requested schema in the system prompt. It accepts text and JSON data and supports `.thinking(false)` and `.tool_stream(true)`. DashScope uses the native multimodal API for text and images. Pass your workspace and region URL up to and including `/api/v1` via `.base_url(...)`.
 

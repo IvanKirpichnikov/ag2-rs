@@ -23,6 +23,7 @@ dependencies = [
  "ag2-redis",
  "ag2-testing",
  "ag2-tools",
+ "ag2-typesafe",
  "ag2-vertexai",
  "ag2-xai",
  "ag2-zai",
@@ -253,6 +254,20 @@ dependencies = [
  "async-trait",
  "schemars",
  "serde",
+]
+
+[[package]]
+name = "ag2-typesafe"
+version = "0.1.0"
+dependencies = [
+ "ag2-core",
+ "ag2-http",
+ "async-trait",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
