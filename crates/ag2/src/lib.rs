@@ -29,6 +29,8 @@ pub mod __private {
     pub use schemars;
     pub use serde;
 }
+#[cfg(feature = "ag-ui")]
+pub use ag2_ag_ui as ag_ui;
 #[cfg(feature = "knowledge")]
 pub use ag2_knowledge as knowledge;
 #[cfg(feature = "mcp")]

@@ -16,6 +16,7 @@ ag2-knowledge = { path = "crates/ag2-knowledge", version = "=0.1.0" }
 ag2-tools = { path = "crates/ag2-tools", version = "=0.1.0" }
 ag2-middleware = { path = "crates/ag2-middleware", version = "=0.1.0" }
 ag2-network = { path = "crates/ag2-network", version = "=0.1.0" }
+ag2-ag-ui = { path = "crates/ag2-ag-ui", version = "=0.1.0" }
 ag2-mcp = { path = "crates/ag2-mcp", version = "=0.1.0" }
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }

@@ -6,6 +6,7 @@ version = 4
 name = "ag2"
 version = "0.1.0"
 dependencies = [
+ "ag2-ag-ui",
  "ag2-anthropic",
  "ag2-bedrock",
  "ag2-core",
@@ -28,11 +29,30 @@ dependencies = [
  "ag2-xai",
  "ag2-zai",
  "async-trait",
+ "axum",
  "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "ag2-ag-ui"
+version = "0.1.0"
+dependencies = [
+ "ag2-core",
+ "ag2-testing",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "uuid",
 ]
 
 [[package]]

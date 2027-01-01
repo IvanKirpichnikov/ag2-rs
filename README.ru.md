@@ -54,6 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- |
 | `openai`, `anthropic`, `gemini`, `ollama`, `mistral`, `xai`, `zai`, `dashscope`, `vertexai`, `bedrock`, `typesafe` | HTTP-клиенты, включая OpenAI Responses и Chat Completions |
 | `testing` | Сценарии ответов модели и запись запросов |
+| `ag-ui` | [Подключение веб-клиента по AG-UI и SSE](docs/ru/guide.md#ag-ui) |
 | `mcp` | [Клиент и сервер MCP по stdio и Streamable HTTP](docs/ru/guide.md#mcp) |
 | `network` | Типизированные каналы, маршруты, локальный узел и воспроизведение событий |
 | `fs`, `redis` | Хранение истории и знаний, рассылка событий через Redis Pub/Sub |

@@ -1,0 +1,23 @@
+[package]
+name = "ag2-ag-ui"
+description = "AG-UI streaming HTTP server and typed event adapter for AG2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ag2-core.workspace = true
+axum.workspace = true
+base64.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ag2-testing.workspace = true
+tower.workspace = true
+async-trait.workspace = true

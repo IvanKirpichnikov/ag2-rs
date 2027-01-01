@@ -96,6 +96,25 @@ reply.conversation.close().await;
 
 `run.subscribe` receives events for one run and ends after the queue drains. `conversation.subscribe` stays active across turns. `DropNewest` counts skipped events in `missed()`. `Error` reports delivery failures. Dropping `AgentRun` requests cancellation. Use `cancel().await` to wait for cleanup or `detach()` to obtain a background task handle.
 
+## AG-UI
+
+Use `ag2::ag_ui::AGUIStream::new(agent).router()` for an Axum endpoint. GET returns capabilities and POST emits [AG-UI events](https://docs.ag-ui.com/concepts/events) via SSE. The loopback demo uses a scripted agent. Start the server and run the request in a second terminal.
+
+```bash
+cargo run -p ag2 --features ag-ui --example ag_ui
+```
+
+```bash
+curl -N http://127.0.0.1:8080/ -H 'Content-Type: application/json' \
+  -d '{"threadId":"t","runId":"r","protocolVersion":"1.0","messages":[{"role":"user","id":"u","content":"Hi"}]}'
+```
+
+Send the full transcript on each new turn. Each ordinary run uses a private history. To finish a client tool, include the assistant call and the matching tool message in the next request. Local calls are never replayed from incoming history. Dropping the stream cancels an active model call. The adapter sends the incoming state as a snapshot and treats context and client system instructions as user data by default.
+
+Authenticate clients before exposing this endpoint. Use separate instances across trust domains. Only enable `.trusted_prompts(true)` for trusted instruction authors and `.client_approvals(true)` for clients authorized to approve server tools. To answer an interrupt, submit another run with the same thread, a new run ID, `messages: []` and `"resume":[{"interruptId":"…","status":"resolved","payload":true}]`. Use `false` to deny. Approval IDs are single use. By default the adapter holds up to 256 interrupted turns for 15 minutes and checks expiry on access.
+
+With `ag2[ag-ui]==1.4.5` installed, run `python3 tests/compatibility/compare_ag_ui.py` to validate the Rust events with the Python SDK.
+
 ## MCP
 
 The `mcp` feature enables `ag2-mcp`, built on the [official SDK](https://github.com/modelcontextprotocol/rust-sdk). The [example](../../crates/ag2/examples/mcp.rs) launches another agent as a child process and calls it over stdio. Run `cargo run -j 1 -p ag2 --features mcp --example mcp -- --serve` to start just the server. Reserve stdout for protocol messages.

@@ -54,6 +54,7 @@ The default package exposes the core, Froodi, Tower and the tool macro. Enable i
 | --- | --- |
 | `openai`, `anthropic`, `gemini`, `ollama`, `mistral`, `xai`, `zai`, `dashscope`, `vertexai`, `bedrock`, `typesafe` | HTTP clients, including both OpenAI Responses and Chat Completions |
 | `testing` | Scripted models and recorded requests |
+| `ag-ui` | [AG-UI web client integration over SSE](docs/en/guide.md#ag-ui) |
 | `mcp` | [MCP client and server over stdio and Streamable HTTP](docs/en/guide.md#mcp) |
 | `network` | Typed channels, workflows, a local hub and replay |
 | `fs`, `redis` | Persistent history and knowledge storage, Redis Pub/Sub |

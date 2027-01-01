@@ -10,6 +10,7 @@ license.workspace = true
 default = []
 testing = ["dep:ag2-testing"]
 network = ["dep:ag2-network"]
+ag-ui = ["dep:ag2-ag-ui", "dep:axum"]
 mcp = ["dep:ag2-mcp"]
 tools = ["dep:ag2-tools"]
 knowledge = ["dep:ag2-knowledge"]
@@ -27,7 +28,7 @@ bedrock = ["dep:ag2-bedrock"]
 typesafe = ["dep:ag2-typesafe"]
 fs = ["dep:ag2-fs"]
 redis = ["dep:ag2-redis"]
-full = ["testing","network","mcp","tools","knowledge","middleware","openai","anthropic","gemini","ollama","mistral","xai","zai","dashscope","vertexai","bedrock","typesafe","fs","redis"]
+full = ["testing","network","ag-ui","mcp","tools","knowledge","middleware","openai","anthropic","gemini","ollama","mistral","xai","zai","dashscope","vertexai","bedrock","typesafe","fs","redis"]
 
 [dependencies]
 ag2-core.workspace = true
@@ -37,6 +38,8 @@ serde.workspace = true
 schemars.workspace = true
 ag2-testing = { workspace = true, optional = true }
 ag2-network = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+ag2-ag-ui = { workspace = true, optional = true }
 ag2-mcp = { workspace = true, optional = true }
 ag2-tools = { workspace = true, optional = true }
 ag2-knowledge = { workspace = true, optional = true }
@@ -64,6 +67,10 @@ serde_json.workspace = true
 [[example]]
 name = "team"
 required-features = ["network"]
+
+[[example]]
+name = "ag_ui"
+required-features = ["ag-ui"]
 
 [[example]]
 name = "mcp"

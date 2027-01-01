@@ -1,0 +1,157 @@
+use crate::wire::{Content, Event, Part, Source, TokenUsage};
+use ag2_core::{BinaryType, Event as AgentEvent, Input, Part as InputPart};
+use tokio::sync::mpsc::Sender;
+use uuid::Uuid;
+
+fn id() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+fn render(parts: Vec<Input>) -> Content {
+    if parts.len() == 1
+        && let Some(text) = parts[0].as_text()
+    {
+        return Content::Text(text.into_owned());
+    }
+    let mut result = Vec::new();
+    for input in parts {
+        if let Some(text) = input.as_text() {
+            result.push(Part::Text {
+                text: text.into_owned(),
+            });
+            continue;
+        }
+        let (kind, source) = match input.part {
+            InputPart::Binary(b) => (
+                b.kind,
+                Source::Data {
+                    value: b.base64(),
+                    mime_type: b.media_type,
+                },
+            ),
+            InputPart::Url { kind, url } => (kind, Source::Url { value: url }),
+            InputPart::FileId { file_id, .. } => {
+                (BinaryType::Document, Source::File { value: file_id })
+            }
+            _ => continue,
+        };
+        result.push(match kind {
+            BinaryType::Image => Part::Image { source },
+            BinaryType::Video => Part::Video { source },
+            BinaryType::Audio => Part::Audio { source },
+            BinaryType::Document | BinaryType::Binary => Part::Document { source },
+        });
+    }
+    if result.is_empty() {
+        Content::Text(String::new())
+    } else {
+        Content::Parts(result)
+    }
+}
+
+pub(super) struct Output {
+    pub sender: Sender<Event>,
+    pub usage: Vec<TokenUsage>,
+    message: Option<String>,
+}
+
+impl Output {
+    pub fn new(sender: Sender<Event>) -> Self {
+        Self {
+            sender,
+            message: None,
+            usage: Vec::new(),
+        }
+    }
+    pub async fn send(&self, event: Event) -> Result<(), ()> {
+        self.sender.send(event).await.map_err(|_| ())
+    }
+
+    async fn delta(&mut self, delta: String) -> Result<(), ()> {
+        if delta.is_empty() {
+            return Ok(());
+        }
+        let message_id = if let Some(current) = &self.message {
+            current.clone()
+        } else {
+            let message_id = id();
+            self.send(Event::TextMessageStart {
+                message_id: message_id.clone(),
+                role: "assistant".into(),
+            })
+            .await?;
+            self.message = Some(message_id.clone());
+            message_id
+        };
+        self.send(Event::TextMessageContent { message_id, delta })
+            .await
+    }
+
+    pub async fn finish_message(&mut self) -> Result<(), ()> {
+        if let Some(message_id) = self.message.take() {
+            self.send(Event::TextMessageEnd { message_id }).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn forward(&mut self, event: AgentEvent) -> Result<(), ()> {
+        let usage = event.usage();
+        match event {
+            AgentEvent::TextDelta(text) => self.delta(text).await?,
+            AgentEvent::ModelResponse(response) => {
+                if self.message.is_none()
+                    && let Some(content) = response["message"]["content"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                {
+                    self.send(Event::TextMessageChunk {
+                        message_id: id(),
+                        delta: content.into(),
+                    })
+                    .await?;
+                }
+                self.finish_message().await?;
+                let meta = &response["ag2_rs_metadata"];
+                if usage.total() != 0 {
+                    self.usage.push(TokenUsage {
+                        input_tokens: usage.input_tokens,
+                        output_tokens: usage.output_tokens,
+                        total_tokens: usage.total(),
+                        provider: meta["provider"].as_str().map(str::to_owned),
+                        model: meta["model"].as_str().map(str::to_owned),
+                    });
+                }
+            }
+            AgentEvent::ToolCall(call) => {
+                self.finish_message().await?;
+                let tool_call_id = call["id"].as_str().ok_or(())?.to_owned();
+                let tool_call_name = call["name"].as_str().ok_or(())?.to_owned();
+                let delta = call["arguments"].as_str().ok_or(())?.to_owned();
+                self.send(Event::ToolCallStart {
+                    tool_call_id: tool_call_id.clone(),
+                    tool_call_name,
+                })
+                .await?;
+                self.send(Event::ToolCallArgs {
+                    tool_call_id: tool_call_id.clone(),
+                    delta,
+                })
+                .await?;
+                self.send(Event::ToolCallEnd { tool_call_id }).await?;
+            }
+            AgentEvent::ToolResult(ref result) => {
+                let tool_call_id = result["parent_id"].as_str().ok_or(())?.to_owned();
+                let content = render(event.inputs().map_err(|_| ())?);
+                self.send(Event::ToolCallResult {
+                    tool_call_id,
+                    message_id: id(),
+                    content,
+                    role: "tool".into(),
+                })
+                .await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
