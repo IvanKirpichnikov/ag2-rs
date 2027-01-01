@@ -1,0 +1,66 @@
+use ag2_core::{DeltaSink, Provider};
+use ag2_http::testing::{Server, history};
+use ag2_xai::XAIConfig;
+use serde_json::json;
+
+#[tokio::test]
+async fn chat_replays_tools_with_structured_outputs_and_images() {
+    let server = Server::json(json!({
+        "id":"completion","model":"resolved","choices":[{"message":{
+            "content":"sun","reasoning_content":"private"
+        },"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":9}
+    }))
+    .await;
+    let config = XAIConfig::new("mock")
+        .http_client(Server::client())
+        .api_key("xai")
+        .base_url(format!("{}/v1", server.url));
+    let mut req = history();
+    req.messages[1].parts = vec![ag2_core::Input::image([255], "image/jpeg")];
+    let result = config.complete(req, DeltaSink::default()).await.unwrap();
+    let request = server.finish().await;
+    assert!(request.headers.starts_with("POST /v1/chat/completions "));
+    let messages = &request.body["messages"];
+    assert_eq!(
+        messages[1]["content"][0]["image_url"]["url"],
+        "data:image/jpeg;base64,/w=="
+    );
+    assert_eq!(
+        messages[2]["tool_calls"][0]["id"],
+        messages[3]["tool_call_id"]
+    );
+    assert_eq!(request.body["max_tokens"], 128);
+    assert_eq!(
+        request.body["response_format"]["json_schema"]["schema"]["required"],
+        json!(["forecast"])
+    );
+    assert_eq!(result.content, "sun");
+    assert_eq!(result.usage.total(), 21);
+}
+
+#[tokio::test]
+async fn stream_yields_before_eof_and_merges_events() {
+    let server=Server::stream(r#"data: {"choices":[{"delta":{"reasoning_content":"private"}}]}
+
+data: {"choices":[{"delta":{"content":"Hi"}}]}
+
+"#,r#"data: {"choices":[{"delta":{"content":" 👋","tool_calls":[{"index":0,"id":"call1","function":{"name":"weather","arguments":"{\"city\":"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call1","function":{"arguments":"\"Madrid\"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3}}
+
+data: [DONE]
+
+"#).await;
+    let config = XAIConfig::new("mock")
+        .http_client(Server::client())
+        .api_key("abc")
+        .base_url(&server.url)
+        .streaming(true);
+    let (request, result) = server.incremental(config).await;
+    assert_eq!(result.metadata["provider"], "xai");
+    assert!(request.headers.contains("authorization: Bearer abc"));
+    assert_eq!(result.tool_calls[0].arguments, json!({"city":"Madrid"}));
+    assert_eq!(result.usage.total(), 5);
+}

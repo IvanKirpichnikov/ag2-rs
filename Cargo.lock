@@ -8,18 +8,22 @@ version = "0.1.0"
 dependencies = [
  "ag2-anthropic",
  "ag2-core",
+ "ag2-dashscope",
  "ag2-fs",
  "ag2-gemini",
  "ag2-knowledge",
  "ag2-macros",
  "ag2-mcp",
  "ag2-middleware",
+ "ag2-mistral",
  "ag2-network",
  "ag2-ollama",
  "ag2-openai",
  "ag2-redis",
  "ag2-testing",
  "ag2-tools",
+ "ag2-xai",
+ "ag2-zai",
  "async-trait",
  "schemars",
  "serde",
@@ -55,6 +59,17 @@ dependencies = [
  "tokio-util",
  "tower",
  "uuid",
+]
+
+[[package]]
+name = "ag2-dashscope"
+version = "0.1.0"
+dependencies = [
+ "ag2-core",
+ "ag2-http",
+ "async-trait",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -141,6 +156,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ag2-mistral"
+version = "0.1.0"
+dependencies = [
+ "ag2-core",
+ "ag2-http",
+ "async-trait",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ag2-network"
 version = "0.1.0"
 dependencies = [
@@ -206,6 +232,28 @@ dependencies = [
  "async-trait",
  "schemars",
  "serde",
+]
+
+[[package]]
+name = "ag2-xai"
+version = "0.1.0"
+dependencies = [
+ "ag2-core",
+ "ag2-http",
+ "async-trait",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ag2-zai"
+version = "0.1.0"
+dependencies = [
+ "ag2-core",
+ "ag2-http",
+ "async-trait",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

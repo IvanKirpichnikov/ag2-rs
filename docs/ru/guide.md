@@ -48,6 +48,12 @@ let reply = agent.ask([
 | `ag2-anthropic` | `AnthropicConfig` | `ANTHROPIC_API_KEY` |
 | `ag2-gemini` | `GeminiConfig` | `GEMINI_API_KEY` или `GOOGLE_API_KEY` |
 | `ag2-ollama` | `OllamaConfig` | Для локального сервера ключ необязателен. Можно задать `OLLAMA_API_KEY` |
+| [`ag2-mistral`](https://docs.mistral.ai/api/endpoint/chat) | `MistralConfig` | `MISTRAL_API_KEY` |
+| [`ag2-xai`](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `XAIConfig` | `XAI_API_KEY` |
+| [`ag2-zai`](https://docs.z.ai/api-reference/llm/chat-completion) | `ZAIConfig` | `ZAI_API_KEY` |
+| [`ag2-dashscope`](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-dashscope) | `DashScopeConfig` | `DASHSCOPE_API_KEY` |
+
+Для каждого провайдера есть отдельная фича. Например, `features = ["mistral"]` подключает `ag2-mistral`. Mistral принимает изображения, документы и ссылки на файлы по ID. xAI работает через HTTP Chat Completions с текстом и изображениями пользователя. Для Z.ai схема ответа передаётся в системном сообщении в режиме JSON. Этот адаптер принимает текст и данные JSON, поддерживает `.thinking(false)` и `.tool_stream(true)`. DashScope использует нативный мультимодальный API для текста и изображений. Укажите адрес своего региона и рабочей области до `/api/v1` включительно через `.base_url(...)`.
 
 Для выбора провайдера во время выполнения используйте `DynProvider::new`. Свой клиент реализует `Provider` и отправляет фрагменты текста через `DeltaSink`.
 

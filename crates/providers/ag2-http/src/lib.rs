@@ -8,6 +8,7 @@ use futures::{
     io::{AsyncBufReadExt, BufReader},
 };
 pub use reqwest::Client;
+pub mod chat;
 use reqwest::{RequestBuilder, header::HeaderValue};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -64,7 +65,7 @@ macro_rules! provider_config {
             }
             /// Merge provider-specific JSON fields into each request.
             pub fn extra_body(mut self, fields: serde_json::Value) -> Self {
-                self.0.extra_body = fields;
+                self.0.extend_body(fields);
                 self
             }
             /// Supply an existing reqwest client, including its redirect and TLS policy.
@@ -118,6 +119,17 @@ impl Settings {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .ok(),
+        }
+    }
+
+    /// Builder options accumulate in order. Preserve invalid input until request validation.
+    pub fn extend_body(&mut self, fields: Value) {
+        if let Some(fields) = fields.as_object() {
+            if self.extra_body.is_object() {
+                merge(&mut self.extra_body, fields);
+            }
+        } else {
+            self.extra_body = fields;
         }
     }
 

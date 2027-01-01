@@ -18,9 +18,13 @@ openai = ["dep:ag2-openai"]
 anthropic = ["dep:ag2-anthropic"]
 gemini = ["dep:ag2-gemini"]
 ollama = ["dep:ag2-ollama"]
+mistral = ["dep:ag2-mistral"]
+xai = ["dep:ag2-xai"]
+zai = ["dep:ag2-zai"]
+dashscope = ["dep:ag2-dashscope"]
 fs = ["dep:ag2-fs"]
 redis = ["dep:ag2-redis"]
-full = ["testing","network","mcp","tools","knowledge","middleware","openai","anthropic","gemini","ollama","fs","redis"]
+full = ["testing","network","mcp","tools","knowledge","middleware","openai","anthropic","gemini","ollama","mistral","xai","zai","dashscope","fs","redis"]
 
 [dependencies]
 ag2-core.workspace = true
@@ -38,6 +42,10 @@ ag2-openai = { path = "../providers/ag2-openai", version = "=0.1.0", optional = 
 ag2-anthropic = { path = "../providers/ag2-anthropic", version = "=0.1.0", optional = true }
 ag2-gemini = { path = "../providers/ag2-gemini", version = "=0.1.0", optional = true }
 ag2-ollama = { path = "../providers/ag2-ollama", version = "=0.1.0", optional = true }
+ag2-mistral = { path = "../providers/ag2-mistral", version = "=0.1.0", optional = true }
+ag2-xai = { path = "../providers/ag2-xai", version = "=0.1.0", optional = true }
+ag2-zai = { path = "../providers/ag2-zai", version = "=0.1.0", optional = true }
+ag2-dashscope = { path = "../providers/ag2-dashscope", version = "=0.1.0", optional = true }
 ag2-fs = { path = "../storage/ag2-fs", version = "=0.1.0", optional = true }
 ag2-redis = { path = "../storage/ag2-redis", version = "=0.1.0", optional = true }
 

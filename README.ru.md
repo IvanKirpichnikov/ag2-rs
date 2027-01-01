@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | Флаг Cargo | Назначение |
 | --- | --- |
-| `openai`, `anthropic`, `gemini`, `ollama` | HTTP-клиенты, включая OpenAI Responses и Chat Completions |
+| `openai`, `anthropic`, `gemini`, `ollama`, `mistral`, `xai`, `zai`, `dashscope` | HTTP-клиенты, включая OpenAI Responses и Chat Completions |
 | `testing` | Сценарии ответов модели и запись запросов |
 | `mcp` | [Клиент и сервер MCP по stdio и Streamable HTTP](docs/ru/guide.md#mcp) |
 | `network` | Типизированные каналы, маршруты, локальный узел и воспроизведение событий |

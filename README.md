@@ -52,7 +52,7 @@ The default package exposes the core, Froodi, Tower and the tool macro. Enable i
 
 | Feature | Purpose |
 | --- | --- |
-| `openai`, `anthropic`, `gemini`, `ollama` | HTTP clients, including both OpenAI Responses and Chat Completions |
+| `openai`, `anthropic`, `gemini`, `ollama`, `mistral`, `xai`, `zai`, `dashscope` | HTTP clients, including both OpenAI Responses and Chat Completions |
 | `testing` | Scripted models and recorded requests |
 | `mcp` | [MCP client and server over stdio and Streamable HTTP](docs/en/guide.md#mcp) |
 | `network` | Typed channels, workflows, a local hub and replay |

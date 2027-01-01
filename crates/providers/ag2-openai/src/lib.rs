@@ -4,9 +4,7 @@
 #![forbid(unsafe_code)]
 
 use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Provider, Role};
-use ag2_http::{
-    Events, Framing, Settings, append, object_schema, provider_config, tool_call, walk_schema,
-};
+use ag2_http::{Events, Framing, Settings, append, chat, provider_config, tool_call};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -23,19 +21,6 @@ provider_config!(
     "OpenAI Responses",
     "https://api.openai.com/v1"
 );
-
-fn schema(mut schema: Value) -> Value {
-    walk_schema(&mut schema, |node| {
-        if node.get("type").is_some_and(|ty| ty == "object") {
-            node.insert("additionalProperties".into(), json!(false));
-        }
-        if let Some(fields) = node.get("properties").and_then(Value::as_object) {
-            let required = fields.keys().collect::<Vec<_>>();
-            node.insert("required".into(), json!(required));
-        }
-    });
-    json!({"name":"response", "schema": schema, "strict": true})
-}
 
 fn content(message: &ag2_core::Message, responses: bool) -> Result<Value, Error> {
     use ag2_core::{BinaryType as Kind, Part};
@@ -131,113 +116,70 @@ fn content(message: &ag2_core::Message, responses: bool) -> Result<Value, Error>
     }
 }
 
-async fn send(config: &Settings, request: ModelRequest, responses: bool) -> Result<Events, Error> {
+async fn send(config: &Settings, request: ModelRequest) -> Result<Events, Error> {
     let mut body = json!({"model":config.model, "stream":config.streaming});
     config.sampling(&mut body, "top_p");
     if let Some(limit) = request.max_output_tokens.or(config.max_output_tokens) {
-        body[if responses {
-            "max_output_tokens"
-        } else {
-            "max_completion_tokens"
-        }] = json!(limit);
+        body["max_output_tokens"] = json!(limit);
     }
     if !request.tools.is_empty() {
-        body["tools"] = request.tools.iter().map(|tool| {
-            let mut parameters = object_schema(&tool.parameters);
-            if parameters["additionalProperties"].is_null() {
-                parameters["additionalProperties"] = json!(false);
-            }
-            let mut function = json!({"name":tool.name,"description":tool.description,"parameters":parameters});
-            if responses {
-                function["type"] = json!("function");
-                function
-            } else {
-                json!({"type":"function", "function":function})
-            }
-        }).collect();
+        body["tools"] = request
+            .tools
+            .iter()
+            .map(|tool| {
+                let mut item = chat::function(tool);
+                item["type"] = json!("function");
+                item
+            })
+            .collect();
     }
     if let Some(output) = request.response_schema {
-        let mut format = schema(output);
-        if responses {
-            format["type"] = json!("json_schema");
-            body["text"]["format"] = format;
-        } else {
-            body["response_format"] = json!({"type":"json_schema","json_schema":format});
-        }
+        let mut format = chat::strict_schema(output, true);
+        format["type"] = json!("json_schema");
+        body["text"]["format"] = format;
     }
     let mut messages = vec![];
     let mut instructions = vec![];
     for message in request.messages {
-        let wire_content = content(&message, responses)?;
+        let wire_content = content(&message, true)?;
         if message.role == Role::Tool {
             let id = message
                 .tool_call_id
                 .ok_or_else(|| config.error("tool result missing call id"))?;
-            messages.push(if responses {
-                json!({"type":"function_call_output","call_id":id,"output":wire_content})
-            } else {
-                json!({"role":"tool","tool_call_id":id,"content":wire_content})
-            });
+            messages
+                .push(json!({"type":"function_call_output","call_id":id,"output":wire_content}));
             continue;
         }
-        let mut item = json!({"role":message.role,"content":wire_content});
-        if responses {
-            if message.role == Role::System {
-                instructions.push(message.content);
-                continue;
-            }
-            if let Some(reasoning) = message.metadata["openai_reasoning"].as_array() {
-                messages.extend(
-                    reasoning
-                        .iter()
-                        .filter(|v| v["type"] == "reasoning")
-                        .cloned(),
-                );
-            }
-            if !message.content.is_empty() || message.tool_calls.is_empty() {
-                messages.push(item);
-            }
-            for call in message.tool_calls {
-                messages.push(json!({"type":"function_call","call_id":call.id,
-                    "name":call.name,"arguments":call.arguments.to_string()}));
-            }
-        } else {
-            if !message.tool_calls.is_empty() {
-                if message.content.is_empty() {
-                    item["content"] = Value::Null;
-                }
-                item["tool_calls"] = message
-                    .tool_calls
+        if message.role == Role::System {
+            instructions.push(message.content);
+            continue;
+        }
+        if let Some(reasoning) = message.metadata["openai_reasoning"].as_array() {
+            messages.extend(
+                reasoning
                     .iter()
-                    .map(|call| {
-                        json!({
-                            "id":call.id,"type":"function",
-                            "function":{"name":call.name,"arguments":call.arguments.to_string()}
-                        })
-                    })
-                    .collect();
-            }
-            messages.push(item);
+                    .filter(|v| v["type"] == "reasoning")
+                    .cloned(),
+            );
+        }
+        if !message.content.is_empty() || !message.parts.is_empty() || message.tool_calls.is_empty()
+        {
+            messages.push(json!({"role":message.role,"content":wire_content}));
+        }
+        for call in message.tool_calls {
+            messages.push(json!({"type":"function_call","call_id":call.id,
+            "name":call.name,"arguments":call.arguments.to_string()}));
         }
     }
-    let endpoint = if responses {
-        if !instructions.is_empty() {
-            body["instructions"] = json!(instructions.join("\n"));
-        }
-        body["input"] = json!(messages);
-        if config.extra_body["store"] == false {
-            body["include"] = json!(["reasoning.encrypted_content"]);
-        }
-        "responses"
-    } else {
-        body["messages"] = json!(messages);
-        if config.streaming {
-            body["stream_options"] = json!({"include_usage":true});
-        }
-        "chat/completions"
-    };
+    if !instructions.is_empty() {
+        body["instructions"] = json!(instructions.join("\n"));
+    }
+    body["input"] = Value::Array(messages);
+    if config.extra_body["store"] == false {
+        body["include"] = json!(["reasoning.encrypted_content"]);
+    }
     let builder = config
-        .request(endpoint, body)?
+        .request("responses", body)?
         .bearer_auth(config.require_key(&["OPENAI_API_KEY"])?);
     config.send(builder, Framing::Sse).await
 }
@@ -286,64 +228,17 @@ impl Provider for OpenAICompletionsConfig {
         request: ModelRequest,
         sink: DeltaSink,
     ) -> Result<ModelResponse, Error> {
-        let mut events = send(&self.0, request, false).await?;
-        let mut out = ModelResponse::default();
-        out.metadata["provider"] = json!("openai");
-        let mut calls = BTreeMap::<u64, Function>::new();
-        let mut received = false;
-        while let Some(event) = events.next().await? {
-            let choices = event["choices"]
-                .as_array()
-                .ok_or_else(|| self.0.error("missing choices"))?;
-            received = true;
-            if let Some(usage) = event.get("usage").filter(|u| u.is_object()) {
-                out.usage.input_tokens = usage["prompt_tokens"].as_u64().unwrap_or_default();
-                out.usage.output_tokens = usage["completion_tokens"].as_u64().unwrap_or_default();
-            }
-            metadata(&mut out, &event, &event["choices"][0]["finish_reason"]);
-            let Some(choice) = choices.first() else {
-                continue;
-            };
-            let msg = &choice[if self.0.streaming { "delta" } else { "message" }];
-            if let Some(text) = msg["content"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| msg["refusal"].as_str())
-            {
-                append(&mut out, &sink, text, self.0.streaming).await?;
-            }
-            for part in msg["tool_calls"].as_array().into_iter().flatten() {
-                let index =
-                    part["index"]
-                        .as_u64()
-                        .unwrap_or_else(|| match calls.last_key_value() {
-                            Some((&i, _)) if part["id"].is_null() => i,
-                            Some((&i, _)) => i.saturating_add(1),
-                            None => 0,
-                        });
-                let call = calls.entry(index).or_default();
-                if let Some(id) = part["id"].as_str() {
-                    call.id = id.to_owned();
-                }
-                let function = &part["function"];
-                if let Some(name) = function["name"].as_str() {
-                    call.name = name.to_owned();
-                }
-                if let Some(arguments) = function["arguments"].as_str() {
-                    call.arguments.push_str(arguments);
-                }
-            }
+        let mut body = chat::body(&self.0, &request, "max_completion_tokens", |message| {
+            content(message, false)
+        })?;
+        if let Some(output) = request.response_schema {
+            body["response_format"] =
+                json!({"type":"json_schema","json_schema":chat::strict_schema(output,true)});
         }
-        if !received
-            || (self.0.streaming && !events.done && out.metadata["finish_reason"].is_null())
-        {
-            return Err(self.0.error("incomplete response stream"));
+        if self.0.streaming {
+            body["stream_options"] = json!({"include_usage":true});
         }
-        out.tool_calls = calls
-            .into_values()
-            .map(Function::finish)
-            .collect::<Result<_, _>>()?;
-        Ok(out)
+        chat::send(&self.0, "OPENAI_API_KEY", "openai", body, sink).await
     }
 }
 
@@ -354,7 +249,7 @@ impl Provider for OpenAIResponsesConfig {
         request: ModelRequest,
         sink: DeltaSink,
     ) -> Result<ModelResponse, Error> {
-        let mut events = send(&self.0, request, true).await?;
+        let mut events = send(&self.0, request).await?;
         let mut out = ModelResponse::default();
         out.metadata["provider"] = json!("openai");
         let mut items = BTreeMap::<u64, Value>::new();

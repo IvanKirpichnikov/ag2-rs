@@ -48,6 +48,12 @@ Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::
 | `ag2-anthropic` | `AnthropicConfig` | `ANTHROPIC_API_KEY` |
 | `ag2-gemini` | `GeminiConfig` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
 | `ag2-ollama` | `OllamaConfig` | Local use needs no key. `OLLAMA_API_KEY` is optional |
+| [`ag2-mistral`](https://docs.mistral.ai/api/endpoint/chat) | `MistralConfig` | `MISTRAL_API_KEY` |
+| [`ag2-xai`](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `XAIConfig` | `XAI_API_KEY` |
+| [`ag2-zai`](https://docs.z.ai/api-reference/llm/chat-completion) | `ZAIConfig` | `ZAI_API_KEY` |
+| [`ag2-dashscope`](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-dashscope) | `DashScopeConfig` | `DASHSCOPE_API_KEY` |
+
+Each provider has a separate feature. For example, `features = ["mistral"]` selects `ag2-mistral`. Mistral accepts images, documents and file IDs. xAI uses HTTP Chat Completions with text and user images. Z.ai uses JSON mode with the requested schema in the system prompt. It accepts text and JSON data and supports `.thinking(false)` and `.tool_stream(true)`. DashScope uses the native multimodal API for text and images. Pass your workspace and region URL up to and including `/api/v1` via `.base_url(...)`.
 
 Use `DynProvider::new` to select a provider at runtime. A custom client implements `Provider` and sends text chunks through `DeltaSink`.
 
