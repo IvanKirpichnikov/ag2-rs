@@ -119,7 +119,10 @@ impl CompactStrategy {
         if cut > 0
             && let Some(provider) = &self.summarizer
         {
-            let prompt = summary_prompt(&events[..cut])?;
+            let prompt = format!(
+                "Summarize the earlier conversation. Preserve decisions, findings and outstanding work.\n{}",
+                render_transcript(&events[..cut])?
+            );
             let (summary, charge) = auxiliary_model(provider, prompt, "compaction", budget).await?;
             usage = charge;
             let mut fields = Map::new();
@@ -175,13 +178,10 @@ fn safe_cut(events: &[Event], target: usize) -> Result<usize, Error> {
     Ok(start)
 }
 
-fn summary_prompt(events: &[Event]) -> Result<String, Error> {
+pub(crate) fn render_transcript(events: &[Event]) -> Result<String, Error> {
     // Render message content once, without the duplicated dispatch
     // notifications, telemetry, raw media, URLs or private tool diagnostics.
-    let mut lines = vec![
-        "Summarize the earlier conversation. Preserve decisions, findings and outstanding work."
-            .to_owned(),
-    ];
+    let mut lines = Vec::new();
     for msg in Event::messages(events)? {
         let role = match msg.role {
             Role::User => "User",

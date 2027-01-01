@@ -158,7 +158,11 @@ name = "ag2-knowledge"
 version = "0.1.0"
 dependencies = [
  "ag2-core",
+ "ag2-tools",
+ "async-trait",
  "serde_json",
+ "sha2",
+ "time",
  "tokio",
 ]
 

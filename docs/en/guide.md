@@ -32,6 +32,32 @@ let agent = agent.prompt("Count").assembler(policies);
 
 `Agent::policy`, `RunOptions::policy` and `PluginSession::policy` add steps in that order. Custom implementations of `AssemblyPolicy` can read Froodi dependencies with `AssemblyContext::get` during execution. Standalone previews have no request scope. Inspect `TestConfig::requests()` for actual calls including schemas and settings. The [example](../../crates/ag2/examples/assembly.rs) prints the request after a two-tool round.
 
+## Memory across conversations
+
+Enable `knowledge`. Create one `KnowledgeConfig` per user with an `Arc<dyn KnowledgeStore>` and an ID from the authenticated application. Data lives under `/users/<id>`. Give conversations distinct IDs and authorize history access separately. Clones serialize working memory updates in one process. Coordinate independent writers for the same owner in the application.
+
+```rust
+use ag2::{Agent, knowledge::{AggregateStrategy, AggregateTrigger, KnowledgeConfig}};
+
+let memory = KnowledgeConfig::new(store, &user_id)?
+    .seed("/memory/working.md", "Use metric units.")?
+    .aggregate(AggregateTrigger::on_end(), AggregateStrategy::working_memory(summary_model))
+    .episodes(3, false);
+let agent = Agent::new("desk", model).plugin(memory.plugin());
+let mut changes = memory.subscribe("/memory").await?;
+let reply = agent.ask("My preferred unit is km.").await?;
+let paths = changes.poll().await?;
+let next = agent.ask("Which unit should we use?").await?;
+```
+
+- On first use the plugin creates missing `SKILL.md` files and missing `seed` entries. Use `bootstrap(false)` to disable the default layout. Existing entries are preserved.
+- Before a model request, `WorkingMemoryPolicy` reads `/memory/working.md` and `EpisodicMemoryPolicy` adds the last five summaries from `/memory/conversations/` in filename order. Use `episodes(n, transparent)` to set the limit and visibility notice. Disable either with `working_memory(false)` and `episodes(0, false)`. These entries become system instructions. Use trusted sources.
+- Aggregation is opt-in. Add `AggregateStrategy::conversation_summary(model)` to save episodes. Each triggered strategy makes one tool-free request against the shared budget. `on_end` runs after a successful turn. `every_n_turns` counts logical turns and `every_n_events` detects crossings in work events. Suspended turns wait for completion. Failures emit `AggregationFailed` and the reply remains available. Custom stores should implement atomic `put`. Each strategy updates its file independently.
+- Rust disables logging and tool exposure by default. `write_event_log(true)` writes JSONL after a turn. `expose_tool(true)` allows the model to read all files for the owner, including logs. `writable_under("/artifacts")?` enables mutations below the selected directory. The tool protects the root, `/log` and `/memory` from writes.
+- `subscribe` takes a snapshot of a file or subtree. `poll` reports changed paths since the previous snapshot. `changed().await` waits for changes at the configured `poll_interval` (default 500 ms). Polling can coalesce intermediate writes. Call `close()` or drop the subscription.
+
+The [offline example](../../crates/ag2/examples/memory.rs) and [Python check](../../tests/compatibility/compare_memory.py) compare three trigger schedules and the instructions sent in a new conversation.
+
 ## Conversation compaction
 
 `Agent::compact` checks the thresholds after a successful turn. Exceeding either one triggers compaction. Zero disables a threshold. Incomplete calls, pending approvals and client handoffs leave the history intact.
@@ -573,6 +599,7 @@ target/compat-env/bin/python tests/compatibility/compare_background.py
 target/compat-env/bin/python tests/compatibility/compare_assembly.py
 target/compat-env/bin/python tests/compatibility/compare_compact.py
 target/compat-env/bin/python tests/compatibility/compare_sqlite.py
+target/compat-env/bin/python tests/compatibility/compare_memory.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

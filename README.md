@@ -59,7 +59,7 @@ The default package exposes the core, Froodi, Tower and the tool macro. Enable i
 | `network` | Typed channels, workflows, a local hub and replay |
 | `fs`, `redis` | Persistent history and knowledge storage, Redis Pub/Sub |
 | `sqlite` | [SQLite knowledge storage](docs/en/guide.md#sqlite-knowledge-storage) |
-| `knowledge`, `tools` | Segmented JSONL event logs, tool sets and scoped knowledge access |
+| `knowledge`, `tools` | [Cross-conversation memory](docs/en/guide.md#memory-across-conversations), segmented JSONL event logs, tool sets and scoped knowledge access |
 | `middleware` | Ready-made Tower layers |
 
 See [the test guide](docs/en/guide.md#verification) for Python compatibility checks, Redis tests and low-resource builds.

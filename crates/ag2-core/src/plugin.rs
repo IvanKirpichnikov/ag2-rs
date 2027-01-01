@@ -32,6 +32,59 @@ impl PluginContext {
     }
 }
 
+/// Borrowed view available only after a validated result, before compaction
+/// and request teardown. Auxiliary calls use the enclosing run's budget.
+pub struct CompletedTurn<'a> {
+    pub agent: &'a str,
+    pub conversation_id: &'a str,
+    pub events: &'a [Event],
+    pub(crate) history: &'a dyn crate::History,
+    pub(crate) budget: &'a crate::Budget,
+    pub(crate) bus: &'a dyn crate::EventBus,
+}
+impl CompletedTurn<'_> {
+    /// Messages without duplicate tool notifications or embedded media bytes.
+    pub fn transcript(&self) -> Result<String, Error> {
+        crate::compact::render_transcript(self.events)
+    }
+
+    /// Reload the durable journal, including charge events recorded by hooks.
+    pub async fn archive(&self) -> Result<Vec<Event>, Error> {
+        self.history.load(self.conversation_id).await
+    }
+
+    pub async fn auxiliary_model(
+        &self,
+        provider: &crate::DynProvider,
+        prompt: String,
+        kind: &str,
+    ) -> Result<(String, Option<crate::UsageRecord>), Error> {
+        crate::compact::auxiliary_model(provider, prompt, kind, Some(self.budget)).await
+    }
+
+    pub async fn observe(&self, observation: crate::Observation) -> Result<(), Error> {
+        self.bus
+            .publish(self.conversation_id, observation.into())
+            .await
+    }
+
+    pub fn maintenance_info(&self, fields: Value) -> crate::MaintenanceInfo {
+        let mut fields = fields.as_object().cloned().unwrap_or_default();
+        fields.insert("created_at".into(), json!(crate::event::now()));
+        crate::MaintenanceInfo {
+            agent: self.agent.to_owned(),
+            fields,
+        }
+    }
+}
+
+/// Post-turn side effects must report their own failures. The model's reply
+/// has already been accepted and journalled.
+#[async_trait::async_trait]
+pub trait AfterTurn: Send + Sync + 'static {
+    async fn after_turn(&self, turn: &CompletedTurn<'_>);
+}
+
 type Open = Arc<
     dyn Fn(PluginContext) -> BoxFuture<'static, Result<Option<PluginSession>, Error>> + Send + Sync,
 >;
@@ -79,6 +132,7 @@ struct Contributions {
     prompt: Vec<String>,
     tools: Vec<RegisteredTool>,
     dynamic: Vec<Discover>,
+    after: Vec<Box<dyn AfterTurn>>,
 }
 
 /// Contributions for one active run. Tools and closures never mutate the agent.
@@ -118,6 +172,11 @@ impl PluginSession {
         self.contributions
             .dynamic
             .push(Arc::new(move |ctx| Box::pin(discover(ctx))));
+        self
+    }
+    /// Called once on success, including after a resumed tool handoff.
+    pub fn after_turn(mut self, hook: impl AfterTurn) -> Self {
+        self.contributions.after.push(Box::new(hook));
         self
     }
     /// Called once in reverse registration order before closing Froodi Request.
@@ -211,6 +270,14 @@ impl ActivePlugins {
         }
         pipeline
     }
+    pub async fn complete(&self, turn: &CompletedTurn<'_>) {
+        for (_, contributions) in &self.active {
+            for hook in &contributions.after {
+                hook.after_turn(turn).await;
+            }
+        }
+    }
+
     pub fn prompts(&self) -> impl Iterator<Item = String> + '_ {
         self.active
             .iter()

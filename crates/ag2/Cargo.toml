@@ -77,3 +77,7 @@ required-features = ["ag-ui"]
 [[example]]
 name = "mcp"
 required-features = ["mcp"]
+
+[[example]]
+name = "memory"
+required-features = ["knowledge"]

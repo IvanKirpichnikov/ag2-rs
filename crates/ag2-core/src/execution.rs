@@ -107,12 +107,23 @@ impl<D: Send + 'static> Turn<'_, D> {
             }=>Err(error),
             r=async{
                 if let Some(lease)=lease{lease.initialize().await?;}
-                let mut reply=self.drive(start,&request,&budget,output).await?;
+                let mut reply = {
+                    let (reply, events, plugins) = self.drive(start, &request, &budget, output).await?;
+                    plugins.complete(&CompletedTurn {
+                        agent: &self.config.name,
+                        conversation_id: self.id(),
+                        events: &events,
+                        history: self.config.history.as_ref(),
+                        budget: &budget,
+                        bus: self.bus.as_ref(),
+                    }).await;
+                    reply
+                };
                 if let Some((trigger,strategy))=&self.config.compaction {
                     reply.compaction=self.maintain(*trigger,strategy,&budget).await;
-                    reply.usage=budget.usage();
-                    reply.usage_report=budget.report();
                 }
+                reply.usage = budget.usage();
+                reply.usage_report = budget.report();
                 if let Some(task)=&self.task{task.check_running()?;}
                 Ok(reply)
             }=>r,
@@ -144,7 +155,7 @@ impl<D: Send + 'static> Turn<'_, D> {
         scope: &Scope,
         budget: &Budget,
         output: &ResponseSchema<O>,
-    ) -> Result<AgentReply<O, D>, Error> {
+    ) -> Result<(AgentReply<O, D>, Vec<Event>, ActivePlugins), Error> {
         let cfg = &self.config;
         let mut errors = vec![];
         let mut events = self.history().await?;
@@ -358,20 +369,24 @@ impl<D: Send + 'static> Turn<'_, D> {
                 && let Some((body, metadata, event)) = batch.final_reply()?
             {
                 self.record(&mut events, vec![event]).await?;
-                return Ok(AgentReply {
-                    content: output
-                        .validate(&body, &metadata, self.id(), scope, &self.context.variables)
-                        .await?,
-                    variables: self.context.variables.clone(),
-                    parts: vec![Input::text(&body)],
-                    body,
-                    metadata,
-                    usage: budget.usage(),
-                    usage_report: budget.report(),
-                    conversation: self.conversation.clone(),
-                    tool_errors: errors,
-                    compaction: None,
-                });
+                return Ok((
+                    AgentReply {
+                        content: output
+                            .validate(&body, &metadata, self.id(), scope, &self.context.variables)
+                            .await?,
+                        variables: self.context.variables.clone(),
+                        parts: vec![Input::text(&body)],
+                        body,
+                        metadata,
+                        usage: Usage::default(),
+                        usage_report: UsageReport::default(),
+                        conversation: self.conversation.clone(),
+                        tool_errors: errors,
+                        compaction: None,
+                    },
+                    events,
+                    plugins,
+                ));
             }
             if let Some(request) = self.background_inbox(&events).await?.drain() {
                 if let Some(messages) = &mut messages {
@@ -448,30 +463,34 @@ impl<D: Send + 'static> Turn<'_, D> {
             let previous = events.len();
             self.record(&mut events, batch).await?;
             if response.tool_calls.is_empty() {
-                return Ok(AgentReply {
-                    content: output
-                        .validate(
-                            &response.content,
-                            &response.metadata,
-                            self.id(),
-                            scope,
-                            &self.context.variables,
-                        )
-                        .await?,
-                    variables: self.context.variables.clone(),
-                    parts: if response.parts.is_empty() && !response.content.is_empty() {
-                        vec![Input::text(&response.content)]
-                    } else {
-                        response.parts
+                return Ok((
+                    AgentReply {
+                        content: output
+                            .validate(
+                                &response.content,
+                                &response.metadata,
+                                self.id(),
+                                scope,
+                                &self.context.variables,
+                            )
+                            .await?,
+                        variables: self.context.variables.clone(),
+                        parts: if response.parts.is_empty() && !response.content.is_empty() {
+                            vec![Input::text(&response.content)]
+                        } else {
+                            response.parts
+                        },
+                        body: response.content,
+                        metadata: response.metadata,
+                        usage: Usage::default(),
+                        usage_report: UsageReport::default(),
+                        conversation: self.conversation.clone(),
+                        tool_errors: errors,
+                        compaction: None,
                     },
-                    body: response.content,
-                    metadata: response.metadata,
-                    usage: budget.usage(),
-                    usage_report: budget.report(),
-                    conversation: self.conversation.clone(),
-                    tool_errors: errors,
-                    compaction: None,
-                });
+                    events,
+                    plugins,
+                ));
             }
             self.batch(&mut events, &round, budget, &mut errors, None, false)
                 .await?;

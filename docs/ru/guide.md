@@ -32,6 +32,32 @@ let agent = agent.prompt("Count").assembler(policies);
 
 `Agent::policy`, `RunOptions::policy` и `PluginSession::policy` добавляют шаги в этом порядке. Собственная реализация `AssemblyPolicy` может читать зависимости Froodi через `AssemblyContext::get` во время запуска. У автономного предпросмотра нет области запроса. Для проверки реального вызова вместе со схемами и настройками откройте `TestConfig::requests()`. [Пример](../../crates/ag2/examples/assembly.rs) печатает запрос после двух вызовов инструментов.
 
+## Память между диалогами
+
+Включите `knowledge`. Для каждого пользователя создавайте один `KnowledgeConfig` с `Arc<dyn KnowledgeStore>` и идентификатором из аутентифицированного приложения. Данные хранятся под `/users/<id>`. Назначайте отдельные ID диалогов и отдельно проверяйте права на их историю. Клоны настройки сериализуют обновления рабочей памяти в одном процессе. Если у одного пользователя несколько независимых писателей, согласуйте их в приложении.
+
+```rust
+use ag2::{Agent, knowledge::{AggregateStrategy, AggregateTrigger, KnowledgeConfig}};
+
+let memory = KnowledgeConfig::new(store, &user_id)?
+    .seed("/memory/working.md", "Use metric units.")?
+    .aggregate(AggregateTrigger::on_end(), AggregateStrategy::working_memory(summary_model))
+    .episodes(3, false);
+let agent = Agent::new("desk", model).plugin(memory.plugin());
+let mut changes = memory.subscribe("/memory").await?;
+let reply = agent.ask("My preferred unit is km.").await?;
+let paths = changes.poll().await?;
+let next = agent.ask("Which unit should we use?").await?;
+```
+
+- При первом обращении плагин создаёт недостающие `SKILL.md` и файлы из `seed`. Метод `bootstrap(false)` отключает стандартные файлы. Существующее содержимое сохраняется.
+- Перед запросом к модели `WorkingMemoryPolicy` читает `/memory/working.md`, а `EpisodicMemoryPolicy` добавляет последние пять сводок из `/memory/conversations/` в порядке имён. Метод `episodes(n, transparent)` задаёт число и видимость пояснения. Отключайте части через `working_memory(false)` и `episodes(0, false)`. Содержимое входит в системные инструкции. Записывайте туда только доверенные данные.
+- По умолчанию агрегация выключена. Добавьте `AggregateStrategy::conversation_summary(model)` для записи эпизодов. На каждую сработавшую стратегию приходится один запрос без инструментов из общего бюджета. `on_end` срабатывает после успешного хода. `every_n_turns` считает начатые ходы, `every_n_events` проверяет пересечение порога рабочих событий. Приостановленный ход дожидается результата. Ошибка вызывает `AggregationFailed`, а ответ остаётся доступен. Для собственного хранилища реализуйте атомарный `put`. Каждая стратегия обновляет свой файл независимо.
+- В Rust журнал и инструмент отключены по умолчанию. `write_event_log(true)` включает запись JSONL после хода. `expose_tool(true)` даёт модели чтение всех файлов пользователя, включая журналы. `writable_under("/artifacts")?` разрешает запись и удаление внутри каталога. Корень, `/log` и `/memory` защищены от записи через этот инструмент.
+- `subscribe` запоминает снимок одного пути или дерева. `poll` возвращает изменившиеся пути с момента предыдущего снимка. `changed().await` ждёт изменений с интервалом `poll_interval` (500 мс по умолчанию). Промежуточные записи могут объединяться. Завершите подписку через `close()` или освободите её.
+
+[Локальный пример](../../crates/ag2/examples/memory.rs) и [сравнение с Python](../../tests/compatibility/compare_memory.py) используют три расписания обновлений и проверяют инструкции нового диалога.
+
 ## Сжатие диалога
 
 Метод `Agent::compact` проверяет пороги после успешного хода. Достаточно превысить один из них. Ноль отключает соответствующий порог. Незавершённые вызовы, запросы подтверждения и ожидание результатов клиента оставляют историю без изменений.
@@ -574,6 +600,7 @@ target/compat-env/bin/python tests/compatibility/compare_background.py
 target/compat-env/bin/python tests/compatibility/compare_assembly.py
 target/compat-env/bin/python tests/compatibility/compare_compact.py
 target/compat-env/bin/python tests/compatibility/compare_sqlite.py
+target/compat-env/bin/python tests/compatibility/compare_memory.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

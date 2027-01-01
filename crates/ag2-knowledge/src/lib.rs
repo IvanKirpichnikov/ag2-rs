@@ -1,7 +1,14 @@
-//! Portable AG2 event logs backed by any knowledge store.
+//! Scoped memory, aggregation and portable AG2 event logs.
 #![forbid(unsafe_code)]
+mod aggregate;
+mod changes;
+mod memory;
+mod scoped;
 use ag2_core::{Error, Event};
 pub use ag2_core::{KnowledgeStore, MemoryKnowledgeStore};
+pub use aggregate::*;
+pub use changes::ChangeSubscription;
+pub use memory::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
