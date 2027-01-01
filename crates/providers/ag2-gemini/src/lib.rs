@@ -15,6 +15,10 @@ provider_config!(
 
 #[async_trait]
 impl Provider for GeminiConfig {
+    fn files(&self) -> ag2_core::FilesApi {
+        ag2_http::files::Protocol::Gemini.files(&self.0)
+    }
+
     fn model_ref(&self) -> Option<ag2_core::ModelRef> {
         Some(ag2_core::ModelRef::new("gemini", &self.0.model))
     }

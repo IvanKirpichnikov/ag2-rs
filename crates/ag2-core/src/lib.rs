@@ -14,6 +14,8 @@ pub use observation::*;
 pub use plugin::*;
 mod human;
 pub use human::*;
+mod files;
+pub use files::*;
 mod input;
 mod model;
 mod replay;

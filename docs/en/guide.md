@@ -237,7 +237,7 @@ let reply = agent.ask([
 ]).await?;
 ```
 
-`Input::url` passes the URL to the provider without fetching it locally. `Input::file_id` references a previously uploaded file. Inline bytes become part of the persisted history and can increase its size considerably. When writing a provider, consume `Message.parts` or use `Message.content` if the list is empty.
+`Input::url` passes the URL to the provider without fetching it locally. `Input::file_id` references a previously uploaded file. Inline attachment bytes become part of the persisted history and can increase its size considerably. When writing a provider, consume `Message.parts` or use `Message.content` if the list is empty.
 
 | Client | Examples of supported inputs |
 | --- | --- |
@@ -249,6 +249,41 @@ let reply = agent.ask([
 Individual models may accept fewer inputs. Adapters reject unsupported kinds before sending the request. To return attachments from a tool, use `Input` or `ToolResult::new([Input::text("Map"), Input::image(bytes, "image/png")])`. To end the turn without another model request, return `ToolResult::finish("Done")`. The agent records every result from the batch.
 
 For numbers, lists and other non-object outputs the agent requests an AG2-style `{"data": ...}` envelope and exposes the typed value directly in `reply.content`.
+
+## Provider files
+
+`Provider::files()` returns a `FilesApi` using the client's endpoint, credentials and timeout. Check `capabilities()` for supported operations. Upload bytes with `FileUpload::new("note.txt", bytes)` or read a file into memory with `from_path`. Set `media_type` explicitly or use the filename-based default.
+
+```rust
+use ag2::{Agent, FileUpload, Input, Provider, config::OpenAIResponsesConfig};
+
+let model = OpenAIResponsesConfig::new(model_name);
+let files = model.files();
+let upload = FileUpload::from_path("report.pdf").await?.purpose("user_data");
+let remote = files.upload(upload).await?;
+let result = async {
+    Agent::new("desk", model)
+        .ask([Input::text("Summarize"), remote.input()?])
+        .await
+}.await;
+let cleanup = remote.delete(&files).await;
+let reply = result?;
+cleanup?;
+```
+
+The example requests deletion even on a model error. If the task is cancelled or the process exits, the owner must arrange cleanup. Retain the ID for `files.delete(id)`. A deleted reference may prevent replaying a conversation.
+
+| Client | Upload, list and delete | Read and model input |
+| --- | --- | --- |
+| [OpenAI](https://developers.openai.com/api/reference/resources/files/methods/create) Chat and Responses | All three, AG2 defaults to `assistants` | `read` retrieves metadata and content. Use `user_data` for PDF input in Responses |
+| [Anthropic](https://platform.claude.com/docs/en/build-with-claude/files) | All three | File ID input. Downloads depend on `downloadable` |
+| [Gemini](https://ai.google.dev/api/files) | All three, two-stage upload | Reference by `files/…` name. If `PROCESSING`, refresh the list later. Downloads require `downloadUri`. Byte and key transfers require the same scheme, host and port |
+| [Mistral](https://docs.mistral.ai/api/endpoint/files) | All three, defaults to `ocr` | Metadata and content. File ID input for `ocr` |
+| [xAI](https://docs.grok.com/developers/files/managing-files) | All three | Metadata and content. Requests with file IDs use [Responses](https://docs.grok.com/developers/files) |
+| [Z.ai](https://github.com/ag2ai/ag2/blob/v1.4.5/ag2/config/zai/files.py) | Defaults to `batch`. Supply `knowledge_id` for `retrieval`. Listing merges available `batch`, `fine-tune` and `voice-clone-input` categories | Read `batch` files. No file ID input |
+| Ollama, Vertex AI, Bedrock, DashScope, TypeSafe | All `FilesApi` operations unavailable | Local error before networking |
+
+`files.list().await?` follows pages. `remote.read(&files).await?` returns bytes with the name and MIME type when known. For references created by `remote.input()?`, the client checks the provider and known expiration on dispatch. Manually supplied `Input::file_id` values may lack this information. The service enforces permissions, purpose and retention independently. [Local HTTP tests](../../crates/ag2/tests/files.rs) require no provider accounts.
 
 ## Multimodal replies
 
@@ -300,7 +335,7 @@ Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::
 
 For classification use `TypeSafeConfig::default()`, `.prompt("Is this urgent?")` and `.response_schema::<bool>()`. A struct with documented fields (`///`) asks multiple questions together. The adapter also handles string enums, numbers constrained to 0 through 1, documented score levels and `BoundingBox` with a PNG or JPEG. TypeSafe does not run tools or stream output.
 
-Each provider has a separate feature. For example, `features = ["mistral"]` selects `ag2-mistral`. Mistral accepts images, documents and file IDs. xAI uses HTTP Chat Completions with text and user images. Z.ai uses JSON mode with the requested schema in the system prompt. It accepts text and JSON data and supports `.thinking(false)` and `.tool_stream(true)`. DashScope uses the native multimodal API for text and images. Pass your workspace and region URL up to and including `/api/v1` via `.base_url(...)`.
+Each provider has a separate feature. For example, `features = ["mistral"]` selects `ag2-mistral`. Mistral accepts images, documents and file IDs. xAI uses HTTP Chat Completions with text and user images and Responses for file IDs. Z.ai uses JSON mode with the requested schema in the system prompt. It accepts text and JSON data and supports `.thinking(false)` and `.tool_stream(true)`. DashScope uses the native multimodal API for text and images. Pass your workspace and region URL up to and including `/api/v1` via `.base_url(...)`.
 
 Vertex AI accepts `.project(...)`, `.location("global")` and `.access_token(...)`. For long-running services provide `.token_source(|| async { ... })` returning `Result<String, ag2::Error>` to refresh tokens using your auth client. Include the API version when setting `.base_url(...)`.
 

@@ -10,8 +10,12 @@ use futures::{
 pub use reqwest::Client;
 #[cfg(feature = "chat")]
 pub mod chat;
+#[cfg(feature = "files")]
+pub mod files;
 #[cfg(feature = "google")]
 pub mod google;
+#[cfg(feature = "responses")]
+pub mod responses;
 use reqwest::{RequestBuilder, header::HeaderValue};
 use serde_json::{Value, json};
 use uuid::Uuid;

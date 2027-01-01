@@ -16,6 +16,10 @@ use ag2_core::{BinaryType as Kind, Part, Role};
 
 #[async_trait]
 impl Provider for XAIConfig {
+    fn files(&self) -> ag2_core::FilesApi {
+        ag2_http::files::Protocol::Xai.files(&self.0)
+    }
+
     fn model_ref(&self) -> Option<ag2_core::ModelRef> {
         Some(ag2_core::ModelRef::new("xai", &self.0.model))
     }
@@ -25,6 +29,17 @@ impl Provider for XAIConfig {
         request: ModelRequest,
         sink: DeltaSink,
     ) -> Result<ModelResponse, Error> {
+        // File references use the Responses endpoint. Preserve the existing
+        // chat transport for text and image conversations.
+        if request
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|p| matches!(p.part, Part::FileId { .. }))
+        {
+            return ag2_http::responses::complete(&self.0, request, sink, "XAI_API_KEY", "xai")
+                .await;
+        }
         let mut body = chat::body(&self.0, &request, "max_tokens", |msg| {
             if msg.role == Role::Tool && msg.parts.iter().all(|i| i.as_text().is_some()) {
                 return Ok(json!(msg.content));

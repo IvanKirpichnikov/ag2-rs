@@ -15,6 +15,7 @@ provider_config!(
 use ag2_core::{BinaryType as Kind, Input, Part};
 
 fn media(input: &Input) -> Result<Value, Error> {
+    input.validate_file("mistral")?;
     let (kind, url, metadata) = match &input.part {
         Part::Binary(b) => (b.kind, b.data_url(), &b.vendor_metadata),
         Part::Url { kind, url } => (*kind, url.clone(), &input.metadata),
@@ -42,6 +43,10 @@ fn media(input: &Input) -> Result<Value, Error> {
 
 #[async_trait]
 impl Provider for MistralConfig {
+    fn files(&self) -> ag2_core::FilesApi {
+        ag2_http::files::Protocol::Mistral.files(&self.0)
+    }
+
     fn model_ref(&self) -> Option<ag2_core::ModelRef> {
         Some(ag2_core::ModelRef::new("mistral", &self.0.model))
     }

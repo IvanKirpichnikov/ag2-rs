@@ -1,7 +1,7 @@
 //! Reconcile streaming deltas with the terminal Responses snapshot by
 //! output item and content index. Partial images are previews, never results.
+use crate::Settings;
 use ag2_core::{DeltaSink, Error, Input, ModelResponse};
-use ag2_http::Settings;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 

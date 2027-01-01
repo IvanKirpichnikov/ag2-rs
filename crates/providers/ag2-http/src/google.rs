@@ -43,8 +43,14 @@ fn part(input: &ag2_core::Input, tool: bool) -> Result<Value, Error> {
             }
             json!({"fileData":data})
         }
-        Part::FileId { file_id, .. } if !tool => json!({"fileData":{"fileUri":
-            format!("https://generativelanguage.googleapis.com/v1beta/{file_id}")}}),
+        Part::FileId { file_id, .. } if !tool => {
+            input.validate_file("gemini")?;
+            let mut data = json!({"fileUri":format!("https://generativelanguage.googleapis.com/v1beta/{file_id}")});
+            if let Some(media) = input.media_type() {
+                data["mimeType"] = media.into();
+            }
+            json!({"fileData":data})
+        }
         _ => return Err(input.unsupported("Gemini")),
     })
 }
@@ -82,6 +88,11 @@ pub fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
     let mut names = HashMap::new();
     let mut results = vec![];
     for message in request.messages {
+        if config.provider == "Vertex AI" {
+            for part in &message.parts {
+                part.validate_file("vertexai")?;
+            }
+        }
         if message.role != Role::Tool && !results.is_empty() {
             contents.push(json!({"role":"user","parts":results}));
             results.clear();

@@ -268,6 +268,13 @@ impl DeltaSink {
 
 #[async_trait]
 pub trait Provider: Send + Sync + 'static {
+    /// Remote files are opt-in. Unsupported operations fail before transport.
+    fn files(&self) -> crate::FilesApi {
+        crate::FilesApi::unsupported(
+            self.model_ref()
+                .map_or_else(|| "provider".into(), |m| m.provider),
+        )
+    }
     /// Public model identity for portable manifests. Omit credentials, URLs
     /// and request parameters. Custom providers can opt out.
     fn model_ref(&self) -> Option<crate::ModelRef> {
@@ -293,6 +300,9 @@ impl DynProvider {
 }
 #[async_trait]
 impl Provider for DynProvider {
+    fn files(&self) -> crate::FilesApi {
+        self.0.files()
+    }
     fn model_ref(&self) -> Option<crate::ModelRef> {
         self.0.model_ref()
     }

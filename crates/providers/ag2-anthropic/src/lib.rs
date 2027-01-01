@@ -36,14 +36,20 @@ fn content(message: &ag2_core::Message) -> Result<Value, Error> {
                 json!({"type":kind,"source":{"type":"url","url":url}})
             }
             Part::FileId { file_id, filename } => {
+                input.validate_file("anthropic")?;
                 let ext = filename
                     .as_deref()
                     .and_then(|n| n.rsplit_once('.'))
                     .map(|(_, e)| e.to_ascii_lowercase());
-                let image = matches!(
-                    ext.as_deref(),
-                    Some("jpg" | "jpeg" | "gif" | "webp" | "png")
-                );
+                let image = input
+                    .media_type()
+                    .map(|m| m.starts_with("image/"))
+                    .unwrap_or_else(|| {
+                        matches!(
+                            ext.as_deref(),
+                            Some("jpg" | "jpeg" | "gif" | "webp" | "png")
+                        )
+                    });
                 json!({"type":if image {"image"} else {"document"},"source":{"type":"file","file_id":file_id}})
             }
             Part::Binary(b) => {
@@ -178,6 +184,10 @@ fn extend(target: &mut Value, text: &Value) {
 
 #[async_trait]
 impl Provider for AnthropicConfig {
+    fn files(&self) -> ag2_core::FilesApi {
+        ag2_http::files::Protocol::Anthropic.files(&self.0)
+    }
+
     fn model_ref(&self) -> Option<ag2_core::ModelRef> {
         Some(ag2_core::ModelRef::new("anthropic", &self.0.model))
     }
@@ -193,10 +203,18 @@ impl Provider for AnthropicConfig {
         } else {
             "v1/messages"
         };
-        let request = config
+        let files = request
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|input| matches!(input.part, ag2_core::Part::FileId { .. }));
+        let mut request = config
             .request(path, body(config, request)?)?
             .header("anthropic-version", "2023-06-01")
             .header("x-api-key", config.key_header(&["ANTHROPIC_API_KEY"])?);
+        if files {
+            request = request.header("anthropic-beta", "files-api-2025-04-14");
+        }
         let mut events = config.send(request, Framing::Sse).await?;
         let mut out = ModelResponse::default();
         out.metadata["provider"] = json!("anthropic");
