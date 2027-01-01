@@ -1,0 +1,17 @@
+[package]
+name = "ag2-vertexai"
+description = "AG2 Vertex AI HTTP provider"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ag2-core.workspace = true
+ag2-http = { path = "../ag2-http", version = "=0.1.0", features = ["google"] }
+async-trait.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ag2-http = { path = "../ag2-http", version = "=0.1.0", features = ["test-support"] }
+tokio.workspace = true

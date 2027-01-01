@@ -52,8 +52,14 @@ let reply = agent.ask([
 | [`ag2-xai`](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `XAIConfig` | `XAI_API_KEY` |
 | [`ag2-zai`](https://docs.z.ai/api-reference/llm/chat-completion) | `ZAIConfig` | `ZAI_API_KEY` |
 | [`ag2-dashscope`](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-dashscope) | `DashScopeConfig` | `DASHSCOPE_API_KEY` |
+| [`ag2-vertexai`](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/generateContent) | `VertexAIConfig` | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_OAUTH_ACCESS_TOKEN` |
+| [`ag2-bedrock`](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) | `BedrockConfig` | `AWS_REGION`, [`AWS_BEARER_TOKEN_BEDROCK`](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html) |
 
 Для каждого провайдера есть отдельная фича. Например, `features = ["mistral"]` подключает `ag2-mistral`. Mistral принимает изображения, документы и ссылки на файлы по ID. xAI работает через HTTP Chat Completions с текстом и изображениями пользователя. Для Z.ai схема ответа передаётся в системном сообщении в режиме JSON. Этот адаптер принимает текст и данные JSON, поддерживает `.thinking(false)` и `.tool_stream(true)`. DashScope использует нативный мультимодальный API для текста и изображений. Укажите адрес своего региона и рабочей области до `/api/v1` включительно через `.base_url(...)`.
+
+Vertex AI поддерживает `.project(...)`, `.location("global")` и `.access_token(...)`. При долгой работе задайте `.token_source(|| async { ... })` с результатом `Result<String, ag2::Error>`, чтобы обновлять токен через свой клиент авторизации. Передавайте адрес с версией API в `.base_url(...)`.
+
+Bedrock требует регион через `.region(...)`, `AWS_REGION` или `AWS_DEFAULT_REGION`. Для [подписи SigV4](https://docs.rs/aws-sigv4/latest/aws_sigv4/http_request/) можно передать `.credentials_provider(...)` из AWS SDK. Без него клиент ищет ключ Bedrock, затем переменные `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` и необязательную `AWS_SESSION_TOKEN`. Используйте провайдер SDK, если нужны профили AWS или роли. При `.streaming(true)` клиент читает бинарный [ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html). Поддерживаются изображения, документы и видео в виде байтов.
 
 Для выбора провайдера во время выполнения используйте `DynProvider::new`. Свой клиент реализует `Provider` и отправляет фрагменты текста через `DeltaSink`.
 

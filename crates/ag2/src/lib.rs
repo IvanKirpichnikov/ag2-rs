@@ -44,6 +44,8 @@ pub use ag2_tools as tools;
 pub mod config {
     #[cfg(feature = "anthropic")]
     pub use ag2_anthropic::AnthropicConfig;
+    #[cfg(feature = "bedrock")]
+    pub use ag2_bedrock::BedrockConfig;
     #[cfg(feature = "dashscope")]
     pub use ag2_dashscope::DashScopeConfig;
     #[cfg(feature = "gemini")]
@@ -54,6 +56,8 @@ pub mod config {
     pub use ag2_ollama::OllamaConfig;
     #[cfg(feature = "openai")]
     pub use ag2_openai::{OpenAICompletionsConfig, OpenAIResponsesConfig};
+    #[cfg(feature = "vertexai")]
+    pub use ag2_vertexai::VertexAIConfig;
     #[cfg(feature = "xai")]
     pub use ag2_xai::XAIConfig;
     #[cfg(feature = "zai")]

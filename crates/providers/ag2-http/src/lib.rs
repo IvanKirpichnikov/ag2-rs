@@ -8,7 +8,10 @@ use futures::{
     io::{AsyncBufReadExt, BufReader},
 };
 pub use reqwest::Client;
+#[cfg(feature = "chat")]
 pub mod chat;
+#[cfg(feature = "google")]
+pub mod google;
 use reqwest::{RequestBuilder, header::HeaderValue};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -19,16 +22,16 @@ pub mod testing;
 /// Generates the common builder methods on each concrete provider type.
 #[macro_export]
 macro_rules! provider_config {
-    ($(#[$attr:meta])* $name:ident, $provider:literal, $base_url:literal) => {
+    ($(#[$attr:meta])* $name:ident, $provider:literal, $base_url:literal $(, $options:ty)?) => {
         $(#[$attr])*
         #[derive(Clone)]
         #[must_use]
-        pub struct $name($crate::Settings);
+        pub struct $name($crate::Settings $(, $options)?);
 
         impl $name {
             /// Select a model. Streaming is disabled by default.
             pub fn new(model: impl Into<String>) -> Self {
-                Self($crate::Settings::new($provider, model.into(), $base_url))
+                Self($crate::Settings::new($provider, model.into(), $base_url) $(, <$options>::default())?)
             }
             /// Set credentials explicitly, overriding the provider environment variable.
             pub fn api_key(mut self, key: impl Into<String>) -> Self {
@@ -192,7 +195,7 @@ impl Settings {
     }
 
     /// Keep URLs, request headers and server-supplied error bodies out of errors.
-    pub async fn send(&self, request: RequestBuilder, framing: Framing) -> Result<Events, Error> {
+    pub async fn execute(&self, request: RequestBuilder) -> Result<reqwest::Response, Error> {
         let response = request.send().await.map_err(|error| {
             self.error(if error.is_timeout() {
                 "request timed out"
@@ -207,6 +210,11 @@ impl Settings {
         if !response.status().is_success() {
             return Err(self.error(&format!("HTTP {}", response.status())));
         }
+        Ok(response)
+    }
+
+    pub async fn send(&self, request: RequestBuilder, framing: Framing) -> Result<Events, Error> {
+        let response = self.execute(request).await?;
         let source = if self.streaming {
             let bytes = response
                 .bytes_stream()

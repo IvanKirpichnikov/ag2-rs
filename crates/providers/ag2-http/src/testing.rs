@@ -54,6 +54,15 @@ impl Server {
         first: String,
         rest: String,
     ) -> Self {
+        Self::bytes(status, mime, first.into_bytes(), rest.into_bytes()).await
+    }
+
+    pub async fn bytes(
+        status: &'static str,
+        mime: &'static str,
+        first: Vec<u8>,
+        rest: Vec<u8>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (gate, release) = oneshot::channel();
@@ -76,13 +85,14 @@ impl Server {
             socket.read_exact(&mut body).await.unwrap();
             let mut socket = socket.into_inner();
             let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",
+                "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 first.len() + rest.len()
             );
             socket.write_all(response.as_bytes()).await.unwrap();
+            socket.write_all(&first).await.unwrap();
             if !rest.is_empty() {
                 release.await.unwrap();
-                socket.write_all(rest.as_bytes()).await.unwrap();
+                socket.write_all(&rest).await.unwrap();
             }
             Request {
                 headers,

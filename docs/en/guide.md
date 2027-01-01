@@ -52,8 +52,14 @@ Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::
 | [`ag2-xai`](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `XAIConfig` | `XAI_API_KEY` |
 | [`ag2-zai`](https://docs.z.ai/api-reference/llm/chat-completion) | `ZAIConfig` | `ZAI_API_KEY` |
 | [`ag2-dashscope`](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-dashscope) | `DashScopeConfig` | `DASHSCOPE_API_KEY` |
+| [`ag2-vertexai`](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/generateContent) | `VertexAIConfig` | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_OAUTH_ACCESS_TOKEN` |
+| [`ag2-bedrock`](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) | `BedrockConfig` | `AWS_REGION`, [`AWS_BEARER_TOKEN_BEDROCK`](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-use.html) |
 
 Each provider has a separate feature. For example, `features = ["mistral"]` selects `ag2-mistral`. Mistral accepts images, documents and file IDs. xAI uses HTTP Chat Completions with text and user images. Z.ai uses JSON mode with the requested schema in the system prompt. It accepts text and JSON data and supports `.thinking(false)` and `.tool_stream(true)`. DashScope uses the native multimodal API for text and images. Pass your workspace and region URL up to and including `/api/v1` via `.base_url(...)`.
+
+Vertex AI accepts `.project(...)`, `.location("global")` and `.access_token(...)`. For long-running services provide `.token_source(|| async { ... })` returning `Result<String, ag2::Error>` to refresh tokens using your auth client. Include the API version when setting `.base_url(...)`.
+
+Bedrock requires a region via `.region(...)`, `AWS_REGION` or `AWS_DEFAULT_REGION`. For [SigV4 signing](https://docs.rs/aws-sigv4/latest/aws_sigv4/http_request/) pass an AWS SDK provider via `.credentials_provider(...)`. Otherwise the client checks for a Bedrock API key, then `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN`. Use the SDK provider to resolve AWS profiles or roles. With `.streaming(true)` the client reads binary [ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html) frames. It accepts inline images, documents and videos.
 
 Use `DynProvider::new` to select a provider at runtime. A custom client implements `Provider` and sends text chunks through `DeltaSink`.
 
