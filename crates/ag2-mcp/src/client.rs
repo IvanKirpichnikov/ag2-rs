@@ -342,20 +342,90 @@ fn proxy(prefix: &str, tool: Tool, connection: Arc<Connection>) -> RegisteredToo
     .discovered()
 }
 
-fn content(result: CallToolResult) -> Result<Value, McpError> {
-    let text = result
-        .content
-        .iter()
-        .filter_map(|part| part.as_text().map(|t| t.text.as_str()))
-        .collect::<Vec<_>>();
+fn content(result: CallToolResult) -> Result<ag2_core::ToolResult, McpError> {
+    use ag2_core::{BinaryType as Kind, Input, ToolResult};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use rmcp::model::{ContentBlock, ResourceContents};
     if result.is_error == Some(true) {
+        let text = result
+            .content
+            .iter()
+            .filter_map(|part| part.as_text().map(|t| t.text.as_str()))
+            .collect::<Vec<_>>();
         return Err(McpError::Tool(text.join("\n")));
     }
     if result.content.is_empty() {
-        return Ok(result.structured_content.unwrap_or(Value::Null));
+        return Ok(ToolResult::new(
+            result.structured_content.unwrap_or(Value::Null),
+        ));
     }
-    if text.len() == result.content.len() {
-        return Ok(Value::String(text.join("\n")));
+    let decode = |raw: &str| STANDARD.decode(raw).map_err(|_| McpError::Call);
+    let kind = |mime: &str| match mime.split('/').next() {
+        Some("image") => Kind::Image,
+        Some("audio") => Kind::Audio,
+        Some("video") => Kind::Video,
+        Some("text") => Kind::Document,
+        _ if mime == "application/pdf" => Kind::Document,
+        _ => Kind::Binary,
+    };
+    let mut inputs = Vec::new();
+    for block in result.content {
+        let input = match block {
+            ContentBlock::Text(t) => Input::text(t.text),
+            ContentBlock::Image(i) => Input::image(decode(&i.data)?, i.mime_type),
+            ContentBlock::Audio(a) => Input::audio(decode(&a.data)?, a.mime_type),
+            ContentBlock::ResourceLink(link) => Input::url(
+                kind(link.mime_type.as_deref().unwrap_or_default()),
+                link.uri,
+            ),
+            ContentBlock::Resource(r) => match r.resource {
+                ResourceContents::TextResourceContents { text, .. } => Input::text(text),
+                ResourceContents::BlobResourceContents {
+                    blob, mime_type, ..
+                } => {
+                    let mime = mime_type.unwrap_or_else(|| "application/octet-stream".into());
+                    Input::binary(kind(&mime), decode(&blob)?, mime)
+                }
+                _ => return Err(McpError::Call),
+            },
+            _ => return Err(McpError::Call),
+        };
+        inputs.push(input);
     }
-    serde_json::to_value(result.content).map_err(|_| McpError::Call)
+    Ok(ToolResult::new(inputs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ag2_core::{BinaryType, Input};
+    use rmcp::model::{AudioContent, ContentBlock, ImageContent, Resource};
+    #[test]
+    fn media_is_mapped_without_losing_order_or_forwarding_mcp_private_metadata() {
+        let mut reply = CallToolResult::success(vec![
+            ContentBlock::text("map"),
+            ContentBlock::Image(ImageContent::new("eA==", "image/png")),
+            ContentBlock::Audio(AudioContent::new("eQ==", "audio/wav")),
+            ContentBlock::embedded_text("resource://example", "hello"),
+            ContentBlock::resource_link(
+                Resource::new("https://example.com/doc", "document")
+                    .with_mime_type("application/pdf"),
+            ),
+        ]);
+        let mut meta = rmcp::model::MetaObject::new();
+        meta.0.insert("private".into(), true.into());
+        reply.meta = Some(meta);
+        let result = content(reply).unwrap();
+        assert_eq!(
+            result.parts,
+            [
+                Input::text("map"),
+                Input::image(b"x", "image/png"),
+                Input::audio(b"y", "audio/wav"),
+                Input::text("hello"),
+                Input::url(BinaryType::Document, "https://example.com/doc"),
+            ]
+        );
+        assert!(result.metadata.is_empty());
+    }
 }

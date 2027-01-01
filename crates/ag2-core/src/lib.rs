@@ -1,10 +1,12 @@
 //! Typed model, execution and persistence contracts for AG2.
 #![forbid(unsafe_code)]
 mod event;
+mod input;
 mod model;
 mod storage;
 pub use event::*;
 pub use froodi;
+pub use input::*;
 pub use model::*;
 pub use storage::*;
 pub use tower;

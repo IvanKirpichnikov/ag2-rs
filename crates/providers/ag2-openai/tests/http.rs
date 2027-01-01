@@ -199,3 +199,59 @@ async fn invalid_function_arguments_do_not_become_empty_calls() {
     server.finish().await;
     assert!(error.to_string().contains("arguments"));
 }
+#[tokio::test]
+async fn chat_and_responses_encode_ordered_attachments_and_file_references() {
+    use ag2_core::{Input, Message, ModelRequest, Role};
+    let msg = Message::from_parts(
+        Role::User,
+        vec![
+            Input::text("look"),
+            Input::image(b"img", "image/png"),
+            Input::audio(b"mp3", "audio/mpeg"),
+            Input::document(b"pdf", "application/pdf"),
+            Input::image_url("https://example.com/image.jpg"),
+            Input::file_id("file-A", Some("doc.pdf".into())),
+        ],
+    );
+    let request = ModelRequest {
+        messages: vec![msg],
+        ..Default::default()
+    };
+    let server = Server::json(json!({"choices":[{"message":{"content":"yes"}}]})).await;
+    OpenAICompletionsConfig::new("mock")
+        .http_client(Server::client())
+        .base_url(&server.url)
+        .api_key("key")
+        .complete(request.clone(), DeltaSink::default())
+        .await
+        .unwrap();
+    let parts = &server.finish().await.body["messages"][0]["content"];
+    assert_eq!(parts[0], json!({"type":"text","text":"look"}));
+    assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,aW1n");
+    assert_eq!(
+        parts[2]["input_audio"],
+        json!({"data":"bXAz","format":"mp3"})
+    );
+    assert_eq!(parts[3]["file"]["filename"], "file.pdf");
+    assert_eq!(
+        parts[4]["image_url"]["url"],
+        "https://example.com/image.jpg"
+    );
+    assert_eq!(parts[5]["file"]["file_id"], "file-A");
+
+    let server=Server::json(json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"yes"}]}]})).await;
+    OpenAIResponsesConfig::new("mock")
+        .http_client(Server::client())
+        .base_url(&server.url)
+        .api_key("key")
+        .complete(request, DeltaSink::default())
+        .await
+        .unwrap();
+    let parts = &server.finish().await.body["input"][0]["content"];
+    assert_eq!(parts[0]["type"], "input_text");
+    assert_eq!(parts[1]["image_url"], "data:image/png;base64,aW1n");
+    assert_eq!(parts[2]["audio_url"], "data:audio/mpeg;base64,bXAz");
+    assert_eq!(parts[3]["file_data"], "data:application/pdf;base64,cGRm");
+    assert_eq!(parts[4]["type"], "input_image");
+    assert_eq!(parts[5], json!({"type":"input_file","file_id":"file-A"}));
+}

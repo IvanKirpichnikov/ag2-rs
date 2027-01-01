@@ -17,6 +17,76 @@ provider_config!(
     "https://generativelanguage.googleapis.com/v1beta"
 );
 
+fn part(input: &ag2_core::Input, tool: bool) -> Result<Value, Error> {
+    use ag2_core::{BinaryType as Kind, Part};
+    if let Some(text) = input.as_text() {
+        return Ok(json!({"text":text}));
+    }
+    let ok = |kind| !tool || matches!(kind, Kind::Image | Kind::Document);
+    Ok(match &input.part {
+        Part::Binary(b) if ok(b.kind) => {
+            let mut item = json!({"inlineData":{"data":b.base64(),"mimeType":b.media_type}});
+            if !tool && let Some(resolution) = b.vendor_metadata.get("media_resolution") {
+                item["mediaResolution"] = resolution.clone();
+            }
+            item
+        }
+        Part::Url { url, kind } if ok(*kind) => {
+            let mut data = json!({"fileUri":url});
+            let path = url.split(['?', '#']).next().unwrap_or_default();
+            if let Some((_, ext)) = path.rsplit_once('.') {
+                let mime = match ext.to_ascii_lowercase().as_str() {
+                    "jpg" | "jpeg" => Some("image/jpeg"),
+                    "png" => Some("image/png"),
+                    "gif" => Some("image/gif"),
+                    "webp" => Some("image/webp"),
+                    "pdf" => Some("application/pdf"),
+                    "txt" => Some("text/plain"),
+                    "mp4" => Some("video/mp4"),
+                    "mp3" => Some("audio/mpeg"),
+                    "wav" => Some("audio/wav"),
+                    "csv" => Some("text/csv"),
+                    _ => None,
+                };
+                if let Some(mime) = mime {
+                    data["mimeType"] = mime.into();
+                }
+            }
+            json!({"fileData":data})
+        }
+        Part::FileId { file_id, .. } if !tool => json!({"fileData":{"fileUri":
+            format!("https://generativelanguage.googleapis.com/v1beta/{file_id}")}}),
+        _ => return Err(input.unsupported("Gemini")),
+    })
+}
+
+fn tool_response(message: &ag2_core::Message, id: &str, name: &str) -> Result<Value, Error> {
+    let mut response = json!({"id":id,"name":name,"response":{}});
+    let mut chunks = Vec::new();
+    let mut media = Vec::new();
+    if message.parts.is_empty() {
+        chunks.push(message.content.clone());
+    }
+    for input in &message.parts {
+        if let Some(text) = input.as_text() {
+            chunks.push(text.into_owned());
+        } else {
+            media.push(part(input, true)?);
+        }
+    }
+    if !media.is_empty() {
+        response["parts"] = Value::Array(media);
+    }
+    if !chunks.is_empty() {
+        response["response"]["result"] = if chunks.len() == 1 {
+            json!(chunks[0])
+        } else {
+            json!(chunks)
+        };
+    }
+    Ok(json!({"functionResponse":response}))
+}
+
 impl GeminiConfig {
     fn body(&self, request: ModelRequest) -> Result<Value, Error> {
         let config = &self.0;
@@ -32,7 +102,16 @@ impl GeminiConfig {
             match message.role {
                 Role::System => system.push(json!({"text":message.content})),
                 Role::User => {
-                    contents.push(json!({"role":"user","parts":[{"text":message.content}]}))
+                    let parts = if message.parts.is_empty() {
+                        vec![json!({"text":message.content})]
+                    } else {
+                        message
+                            .parts
+                            .iter()
+                            .map(|input| part(input, false))
+                            .collect::<Result<Vec<_>, _>>()?
+                    };
+                    contents.push(json!({"role":"user","parts":parts}))
                 }
                 Role::Assistant => {
                     let mut parts = vec![];
@@ -53,15 +132,14 @@ impl GeminiConfig {
                 Role::Tool => {
                     let id = message
                         .tool_call_id
+                        .as_ref()
                         .ok_or_else(|| config.error("tool result missing call id"))?;
                     let name = message
                         .name
                         .as_ref()
-                        .or_else(|| names.get(&id))
+                        .or_else(|| names.get(id))
                         .ok_or_else(|| config.error("tool result missing function name"))?;
-                    results.push(json!({"functionResponse":{
-                        "id":id,"name":name,"response":{"result":message.content}
-                    }}));
+                    results.push(tool_response(&message, id, name)?);
                 }
             }
         }

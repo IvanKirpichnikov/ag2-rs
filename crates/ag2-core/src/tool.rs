@@ -1,11 +1,14 @@
-use crate::{AgentContext, Budget, Error, Scope, ToolCall, ToolSchema};
+use crate::{AgentContext, Budget, Error, Input, Scope, ToolCall, ToolResult, ToolSchema};
 use async_trait::async_trait;
 use froodi::async_impl::Container;
 use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
-use std::{collections::BTreeMap, sync::Arc};
-use tower::{service_fn, util::BoxCloneSyncService};
+use std::{
+    any::{Any, TypeId},
+    collections::BTreeMap,
+    sync::Arc,
+};
+use tower::{ServiceExt, service_fn, util::BoxCloneSyncService};
 
 /// A dependency scope is private to one invocation. Models never receive this object.
 #[derive(Clone)]
@@ -51,7 +54,7 @@ impl Context {
 #[async_trait]
 pub trait Tool: Send + Sync + 'static {
     type Input: DeserializeOwned + JsonSchema + Send;
-    type Output: Serialize + JsonSchema + Send;
+    type Output: Serialize + JsonSchema + Send + 'static;
     type Error: std::error::Error + Send + Sync + 'static;
     fn name(&self) -> &str;
     fn description(&self) -> &str {
@@ -66,7 +69,20 @@ pub struct ToolRequest {
     pub call: ToolCall,
     pub context: Context,
 }
-pub type ToolService = BoxCloneSyncService<ToolRequest, Value, Error>;
+pub type ToolService = BoxCloneSyncService<ToolRequest, ToolResult, Error>;
+
+// Only explicitly typed Rust return values can control the run. A JSON
+// object from an external API containing {"final":true} is still plain data.
+fn output<T: Serialize + 'static>(value: T) -> Result<ToolResult, Error> {
+    let typed = &value as &dyn Any;
+    if let Some(result) = typed.downcast_ref::<ToolResult>() {
+        return Ok(result.clone());
+    }
+    if let Some(part) = typed.downcast_ref::<Input>() {
+        return Ok(part.clone().into());
+    }
+    Ok(serde_json::to_value(value)?.into())
+}
 
 #[derive(Clone)]
 pub struct RegisteredTool {
@@ -82,7 +98,9 @@ impl RegisteredTool {
             name: tool.name().to_owned(),
             description: tool.description().to_owned(),
             parameters: crate::schema::<T::Input>(),
-            output_schema: Some(crate::schema::<T::Output>()),
+            output_schema: (TypeId::of::<T::Output>() != TypeId::of::<ToolResult>()
+                && TypeId::of::<T::Output>() != TypeId::of::<Input>())
+            .then(crate::schema::<T::Output>),
         };
         let tool = Arc::new(tool);
         Self::dynamic(
@@ -98,23 +116,20 @@ impl RegisteredTool {
                                 name: request.call.name,
                                 source: Box::new(source),
                             })?;
-                    Ok(serde_json::to_value(result)?)
+                    output(result)
                 }
             }),
         )
     }
     pub fn dynamic<S>(schema: ToolSchema, service: S) -> Self
     where
-        S: tower::Service<ToolRequest, Response = Value, Error = Error>
-            + Clone
-            + Send
-            + Sync
-            + 'static,
+        S: tower::Service<ToolRequest, Error = Error> + Clone + Send + Sync + 'static,
         S::Future: Send + 'static,
+        S::Response: Into<ToolResult> + Send + 'static,
     {
         Self {
             schema,
-            service: BoxCloneSyncService::new(service),
+            service: BoxCloneSyncService::new(service.map_response(Into::into)),
             idempotent: false,
             approval: false,
             discovered: false,
@@ -145,7 +160,7 @@ impl RegisteredTool {
     pub fn layer<L, S>(mut self, layer: L) -> Self
     where
         L: tower::Layer<ToolService, Service = S>,
-        S: tower::Service<ToolRequest, Response = Value, Error = Error>
+        S: tower::Service<ToolRequest, Response = ToolResult, Error = Error>
             + Clone
             + Send
             + Sync

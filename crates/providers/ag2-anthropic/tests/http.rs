@@ -117,3 +117,38 @@ async fn incomplete_stream_is_an_error() {
     server.finish().await;
     assert!(error.to_string().contains("incomplete"));
 }
+#[tokio::test]
+async fn image_plain_text_pdf_and_uploaded_file_become_native_content_blocks() {
+    use ag2_core::{Input, Message, ModelRequest, Role};
+    let server = Server::json(json!({"content":[{"type":"text","text":"yes"}]})).await;
+    let msg = Message::from_parts(
+        Role::User,
+        vec![
+            Input::text("read"),
+            Input::image(b"img", "image/png"),
+            Input::document(b"hello", "text/plain"),
+            Input::document(b"pdf", "application/pdf"),
+            Input::file_id("pic", Some("map.JPG".into())),
+        ],
+    );
+    let request = ModelRequest {
+        messages: vec![msg],
+        ..Default::default()
+    };
+    AnthropicConfig::new("mock")
+        .http_client(Server::client())
+        .base_url(&server.url)
+        .api_key("key")
+        .complete(request, DeltaSink::default())
+        .await
+        .unwrap();
+    let parts = &server.finish().await.body["messages"][0]["content"];
+    assert_eq!(parts[0]["text"], "read");
+    assert_eq!(parts[1]["source"]["data"], "aW1n");
+    assert_eq!(parts[2]["source"]["data"], "hello");
+    assert_eq!(parts[3]["source"]["type"], "base64");
+    assert_eq!(
+        parts[4],
+        json!({"type":"image","source":{"type":"file","file_id":"pic"}})
+    );
+}

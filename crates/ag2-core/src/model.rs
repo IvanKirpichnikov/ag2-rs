@@ -65,7 +65,10 @@ pub enum Role {
 #[serde(default)]
 pub struct Message {
     pub role: Role,
+    /// Text projection. For multipart messages providers consume `parts`.
     pub content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<crate::Input>,
     pub tool_calls: Vec<ToolCall>,
     pub tool_call_id: Option<String>,
     pub name: Option<String>,

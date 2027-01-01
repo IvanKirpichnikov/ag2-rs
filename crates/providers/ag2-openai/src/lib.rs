@@ -37,6 +37,100 @@ fn schema(mut schema: Value) -> Value {
     json!({"name":"response", "schema": schema, "strict": true})
 }
 
+fn content(message: &ag2_core::Message, responses: bool) -> Result<Value, Error> {
+    use ag2_core::{BinaryType as Kind, Part};
+    if message.parts.is_empty() {
+        return Ok(Value::String(message.content.clone()));
+    }
+    let tool = message.role == Role::Tool;
+    let mut parts = Vec::new();
+    for input in &message.parts {
+        let unsupported = || {
+            input.unsupported(if responses {
+                "OpenAI Responses"
+            } else {
+                "OpenAI Chat"
+            })
+        };
+        if let Some(text) = input.as_text() {
+            parts.push(json!({"type":if responses {"input_text"} else {"text"}, "text":text}));
+            continue;
+        }
+        if tool && !responses {
+            return Err(unsupported());
+        }
+        let image = |url: &str, detail: Option<&Value>| -> Result<Value, Error> {
+            let mut item = if responses {
+                json!({"type":"input_image","image_url":url})
+            } else {
+                json!({"type":"image_url","image_url":{"url":url}})
+            };
+            if let Some(value) = detail {
+                if !matches!(value.as_str(), Some("auto" | "low" | "high"))
+                    && !(responses && value == "original")
+                {
+                    return Err(Error::Config("invalid OpenAI image detail".into()));
+                }
+                if responses {
+                    item["detail"] = value.clone();
+                } else {
+                    item["image_url"]["detail"] = value.clone();
+                }
+            }
+            Ok(item)
+        };
+        let item = match &input.part {
+            Part::Binary(b) if b.kind == Kind::Image => {
+                image(&b.data_url(), b.vendor_metadata.get("detail"))?
+            }
+            Part::Url {
+                kind: Kind::Image,
+                url,
+            } => image(url, None)?,
+            Part::Url {
+                kind: Kind::Binary | Kind::Document,
+                url,
+            } if responses => json!({"type":"input_file","file_url":url}),
+            Part::FileId { file_id, .. } if responses => {
+                json!({"type":"input_file","file_id":file_id})
+            }
+            Part::FileId { file_id, .. } => json!({"type":"file","file":{"file_id":file_id}}),
+            Part::Binary(b) if b.kind == Kind::Audio && !tool => {
+                let format = match b.media_type.as_str() {
+                    "audio/wav" => "wav",
+                    "audio/mpeg" => "mp3",
+                    _ => return Err(unsupported()),
+                };
+                if responses {
+                    json!({"type":"input_audio","audio_url":b.data_url()})
+                } else {
+                    json!({"type":"input_audio","input_audio":{"data":b.base64(),"format":format}})
+                }
+            }
+            Part::Binary(b)
+                if (b.kind == Kind::Document || (responses && b.kind == Kind::Binary))
+                    && !b.media_type.starts_with("audio/") =>
+            {
+                let file = json!({"file_data":b.data_url(),"filename":b.filename()});
+                if responses {
+                    let mut item = file;
+                    item["type"] = "input_file".into();
+                    item
+                } else {
+                    json!({"type":"file","file":file})
+                }
+            }
+            _ => return Err(unsupported()),
+        };
+        parts.push(item);
+    }
+    if tool && !responses {
+        Ok(Value::String(message.content.clone()))
+    } else {
+        Ok(Value::Array(parts))
+    }
+}
+
 async fn send(config: &Settings, request: ModelRequest, responses: bool) -> Result<Events, Error> {
     let mut body = json!({"model":config.model, "stream":config.streaming});
     config.sampling(&mut body, "top_p");
@@ -74,18 +168,19 @@ async fn send(config: &Settings, request: ModelRequest, responses: bool) -> Resu
     let mut messages = vec![];
     let mut instructions = vec![];
     for message in request.messages {
+        let wire_content = content(&message, responses)?;
         if message.role == Role::Tool {
             let id = message
                 .tool_call_id
                 .ok_or_else(|| config.error("tool result missing call id"))?;
             messages.push(if responses {
-                json!({"type":"function_call_output","call_id":id,"output":message.content})
+                json!({"type":"function_call_output","call_id":id,"output":wire_content})
             } else {
-                json!({"role":"tool","tool_call_id":id,"content":message.content})
+                json!({"role":"tool","tool_call_id":id,"content":wire_content})
             });
             continue;
         }
-        let mut item = json!({"role":message.role,"content":message.content});
+        let mut item = json!({"role":message.role,"content":wire_content});
         if responses {
             if message.role == Role::System {
                 instructions.push(message.content);

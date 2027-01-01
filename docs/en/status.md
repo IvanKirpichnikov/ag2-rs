@@ -6,19 +6,19 @@ Version `0.1.0` is the first milestone. The workspace contains 16 packages with 
 
 | Area | Available | Coverage boundary |
 | --- | --- | --- |
-| Agent | Conversations, typed responses per turn or conversation, streamed text, cancellation | Core text and tool scenarios |
+| Agent | Conversations, typed responses per turn or conversation, streamed text, cancellation | Text, data, files, URLs, multimodal inputs and final tool replies |
 | Tools | `#[tool]`, `Tool`, Froodi, Tower layers, limits, approvals and recovery | Rust checks input and result types. Missing tool dependencies surface at invocation |
 | Models | OpenAI Responses and Chat Completions, Anthropic, Gemini and Ollama | HTTP tests with local fixtures including SSE and NDJSON. Live models and accounts remain unverified |
 | Storage | Memory, Unix files, Redis, Pub/Sub and JSONL logs | Use one conversation owner for ordinary turns. Atomic approval consumption specifically prevents duplicate decisions |
 | Collaboration | Subagents, local `Hub`, four protocols, logging and replay | `Hub` agent registration accepts text output. A server for remote participants is pending |
 | MCP | Client and `ask` server, stdio, Streamable HTTP, filters, approvals and conversations | Elicitation, client sampling and MCP Apps are pending |
-| Compatibility | Requests, responses, tool calls and results | One seven-event scenario compared with Python. Timestamps and missing usage counts are normalized |
+| Compatibility | Requests, responses, tool calls and results | 15 events compared with Python including media and final tool replies. Timestamps and missing usage counts are normalized |
 
 Unrecognized events are preserved as `Event::Unknown`. Execution stops at unsupported events. `PendingApproval` and additional provider metadata use Rust extensions. Try a copy of your own history before migrating it.
 
 ## Remaining work
 
-- Extend differential coverage to other event formats, structured replies, errors, multimodal data and interrupted calls.
+- Extend differential coverage to other event formats, errors, multimodal responses and interrupted calls.
 - Port additional providers, A2A, ACP and AG-UI, remote collaboration and observability integrations.
 - Add real-time interfaces, voice workflows and the remaining user-facing tools from Python AG2.
 

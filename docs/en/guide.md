@@ -10,6 +10,34 @@ By default `reply.content` is a `String`. Use `.response_schema::<Answer>()` on 
 
 In the [multiplication example](../../crates/ag2/examples/agent.rs) the model requests a tool call, receives the product and replies. The next turn returns a `u32`. For your own script, enable `testing` and use `ag2::testing::{Step, TestConfig}`. Each conversation starts at the beginning of the script. Use `.persistent()` to share one cursor. Inspect the requests received by the model via `.requests()`.
 
+## Attachments and tool results
+
+`ask`, `ask_as` and `run` accept a string, a single `Input` or an ordered array of inputs. Use `Vec<Input>` for a dynamic list. This example reads bytes from a trusted source.
+
+```rust
+use ag2::Input;
+
+let bytes = tokio::fs::read("chart.png").await?;
+let reply = agent.ask([
+    Input::text("What changed on this chart?"),
+    Input::image(bytes, "image/png"),
+    Input::data(serde_json::json!({"units":"km"})),
+]).await?;
+```
+
+`Input::url` passes the URL to the provider without fetching it locally. `Input::file_id` references a previously uploaded file. Inline bytes become part of the persisted history and can increase its size considerably. When writing a provider, consume `Message.parts` or use `Message.content` if the list is empty.
+
+| Client | Examples of supported inputs |
+| --- | --- |
+| OpenAI Responses and Chat | Images, WAV and MP3, documents and file IDs. Responses also accepts document URLs |
+| Anthropic | JPEG, PNG, GIF, WebP, PDF, UTF-8 plain text, image and document URLs, file IDs |
+| Gemini | Inline bytes including audio and video, URLs and file IDs |
+| Ollama | Inline images in user messages |
+
+Individual models may accept fewer inputs. Adapters reject unsupported kinds before sending the request. To return attachments from a tool, use `Input` or `ToolResult::new([Input::text("Map"), Input::image(bytes, "image/png")])`. To end the turn without another model request, return `ToolResult::finish("Done")`. The agent records every result from the batch.
+
+For numbers, lists and other non-object outputs the agent requests an AG2-style `{"data": ...}` envelope and exposes the typed value directly in `reply.content`.
+
 ## Providers
 
 Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::new("my-model")`. Use `.base_url(...)` to select a custom endpoint and `.streaming(true)` for streamed text. Only select trusted endpoints because requests can include credentials and conversation history.

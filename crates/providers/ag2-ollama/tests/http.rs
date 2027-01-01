@@ -82,3 +82,35 @@ async fn midstream_errors_do_not_return_partial_output() {
     server.finish().await;
     assert!(!error.to_string().contains("sensitive"));
 }
+#[tokio::test]
+async fn local_images_are_base64_and_remote_media_is_rejected_before_io() {
+    use ag2_core::{Error, Input, Message, ModelRequest, Role};
+    let server = Server::json(json!({"done":true,"message":{"content":"ok"}})).await;
+    let image = Message::from_parts(
+        Role::User,
+        vec![Input::text("look"), Input::image(b"abc", "image/png")],
+    );
+    let request = ModelRequest {
+        messages: vec![image],
+        ..Default::default()
+    };
+    let model = OllamaConfig::new("mock")
+        .http_client(Server::client())
+        .base_url(&server.url);
+    model.complete(request, DeltaSink::default()).await.unwrap();
+    let message = &server.finish().await.body["messages"][0];
+    assert_eq!(message["content"], "look");
+    assert_eq!(message["images"], json!(["YWJj"]));
+    let remote = Message::from_parts(
+        Role::User,
+        vec![Input::image_url("https://example.com/hidden")],
+    );
+    let request = ModelRequest {
+        messages: vec![remote],
+        ..Default::default()
+    };
+    assert!(matches!(
+        model.complete(request, DeltaSink::default()).await,
+        Err(Error::Config(_))
+    ));
+}

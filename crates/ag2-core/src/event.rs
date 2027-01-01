@@ -1,5 +1,9 @@
 //! AG2 1.4.5 JSON event envelopes. Unknown fields and tags survive a round trip.
-use crate::{Error, Message, ModelResponse, Role, ToolCall, Usage};
+use crate::{
+    BinaryInput, BinaryType, Error, Input, Message, ModelResponse, Part, Prompt, Role, ToolCall,
+    ToolResult, Usage,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -68,11 +72,22 @@ impl From<Event> for Value {
     }
 }
 impl Event {
-    pub fn request(text: impl Into<String>) -> Self {
-        Self::ModelRequest(
-            json!({"__event__":"ag2.events.input_events.ModelRequest","created_at":now(),"origin":"user","starts_turn":true,
-            "parts":[{"__event__":"ag2.events.input_events.TextInput","created_at":now(),"metadata":{},"content":text.into()}]}),
-        )
+    pub fn request(inputs: impl Into<Prompt>) -> Self {
+        let parts = inputs
+            .into()
+            .0
+            .iter()
+            .map(Input::to_event)
+            .collect::<Vec<_>>();
+        Self::ModelRequest(json!({"__event__":"ag2.events.input_events.ModelRequest",
+            "created_at":now(),"origin":"user","starts_turn":true,"parts":parts}))
+    }
+    pub fn inputs(&self) -> Result<Vec<Input>, Error> {
+        match self {
+            Self::ModelRequest(v) => inputs(v),
+            Self::ToolResult(v) => inputs(&v["result"]["data"]),
+            _ => Ok(Vec::new()),
+        }
     }
     pub fn response(r: &ModelResponse) -> Self {
         let calls:Vec<_>=r.tool_calls.iter().map(|c|json!({
@@ -94,17 +109,38 @@ impl Event {
         }
         Self::ModelResponse(v)
     }
-    pub fn result(call: &ToolCall, result: Value) -> Self {
-        let part = if result.is_string() {
-            json!({"__event__":"ag2.events.input_events.TextInput","created_at":now(),"metadata":{},"content":result})
-        } else {
-            json!({"__event__":"ag2.events.input_events.DataInput","created_at":now(),"metadata":{},"data":escape(&result)})
-        };
-        Self::ToolResult(
-            json!({"__event__":"ag2.events.tool_events.ToolResultEvent","created_at":now(),
+    pub fn result(call: &ToolCall, result: impl Into<ToolResult>) -> Self {
+        let output = result.into();
+        let parts = output.parts.iter().map(Input::to_event).collect::<Vec<_>>();
+        let metadata = escape(&Value::Object(output.metadata));
+        Self::ToolResult(json!({
+            "__event__":"ag2.events.tool_events.ToolResultEvent","created_at":now(),
             "parent_id":call.id,"name":call.name,"result":{"__dataclass__":"ag2.events.tool_events.ToolResult",
-            "data":{"parts":[part],"final":false,"metadata":{}}}}),
-        )
+            "data":{"parts":parts,"final":output.final_answer,"metadata":metadata}}
+        }))
+    }
+    /// Read the first final result in model call order, including on recovery.
+    pub(crate) fn final_reply(&self) -> Result<Option<(String, Event)>, Error> {
+        let Self::ToolResults(v) = self else {
+            return Ok(None);
+        };
+        for entry in v["results"].as_array().into_iter().flatten() {
+            if entry["__event__"] != "ag2.events.tool_events.ToolResultEvent"
+                || entry["result"]["data"]["final"] != true
+            {
+                continue;
+            }
+            let result = tool_result(entry)?;
+            if let Some(body) = result.final_body()? {
+                let mut event = Self::response(&ModelResponse::text(&body));
+                if let Self::ModelResponse(v) = &mut event {
+                    v["response_force"] = Value::Bool(true);
+                    v["message"]["metadata"] = escape(&Value::Object(result.metadata));
+                }
+                return Ok(Some((body, event)));
+            }
+        }
+        Ok(None)
     }
     pub fn results(events: &[Event]) -> Self {
         Self::ToolResults(
@@ -146,14 +182,7 @@ impl Event {
         for event in events {
             match event {
                 Event::ModelRequest(v) => {
-                    let mut msg = Message::default();
-                    for part in v["parts"]
-                        .as_array()
-                        .ok_or_else(|| Error::Config("missing input parts".into()))?
-                    {
-                        msg.content.push_str(&part_text(part)?);
-                    }
-                    messages.push(msg);
+                    messages.push(Message::from_parts(Role::User, inputs(v)?));
                 }
                 Event::ModelResponse(v) => {
                     let content = v["message"]["content"].as_str().unwrap_or_default();
@@ -167,14 +196,12 @@ impl Event {
                         .as_array()
                         .ok_or_else(|| Error::Config("missing tool results".into()))?
                     {
-                        let mut msg = Message::new(Role::Tool, "");
+                        let output = tool_result(r)?;
+                        let mut msg = Message::from_parts(Role::Tool, output.parts);
                         msg.tool_call_id = Some(field(r, "parent_id")?.into());
                         msg.name = r["name"].as_str().map(String::from);
-                        for part in r["result"]["data"]["parts"]
-                            .as_array()
-                            .ok_or_else(|| Error::Config("invalid tool result".into()))?
-                        {
-                            msg.content.push_str(&part_text(part)?);
+                        if !output.metadata.is_empty() {
+                            msg.metadata = Value::Object(output.metadata);
                         }
                         messages.push(msg);
                     }
@@ -193,14 +220,94 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, Error> {
         .as_str()
         .ok_or_else(|| Error::Config(format!("missing or invalid {key}")))
 }
-fn part_text(v: &Value) -> Result<String, Error> {
-    if let Some(text) = v["content"].as_str() {
-        return Ok(text.into());
+impl Input {
+    /// Serialize a single input using the AG2 Python event envelope.
+    pub fn to_event(&self) -> Value {
+        let kind = |kind: BinaryType| json!({"__enum__":"ag2.events.input_events.BinaryType","value":kind});
+        let mut part = match &self.part {
+            Part::Text { content } => {
+                json!({"__event__":"ag2.events.input_events.TextInput","content":content})
+            }
+            Part::Data { data } => {
+                json!({"__event__":"ag2.events.input_events.DataInput","data":escape(data)})
+            }
+            Part::Url { url, kind: k } => {
+                json!({"__event__":"ag2.events.input_events.UrlInput","url":url,"kind":kind(*k)})
+            }
+            Part::FileId { file_id, filename } => {
+                json!({"__event__":"ag2.events.input_events.FileIdInput","file_id":file_id,"filename":filename})
+            }
+            Part::Binary(b) => json!({
+                "__event__":"ag2.events.input_events.BinaryInput",
+                "kind":kind(b.kind), "media_type":b.media_type,
+                "vendor_metadata":escape(&Value::Object(b.vendor_metadata.clone())),
+                "data":{"__bytes__":b.base64()},
+            }),
+        };
+        part["metadata"] = escape(&Value::Object(self.metadata.clone()));
+        part["created_at"] = json!(now());
+        part
     }
-    if let Some(data) = v.get("data") {
-        return Ok(unescape(data).to_string());
+
+    pub fn from_event(part: &Value) -> Result<Self, Error> {
+        let kind = || -> Result<BinaryType, Error> {
+            let raw = &part["kind"];
+            if raw.is_object() && raw["__enum__"] != "ag2.events.input_events.BinaryType" {
+                return Err(Error::Config("invalid input kind".into()));
+            }
+            Ok(serde_json::from_value(
+                raw.get("value").unwrap_or(raw).clone(),
+            )?)
+        };
+        let mut input = match field(part, "__event__")? {
+            "ag2.events.input_events.TextInput" => Self::text(field(part, "content")?),
+            "ag2.events.input_events.DataInput" => Self::data(unescape(
+                part.get("data")
+                    .ok_or_else(|| Error::Config("missing input data".into()))?,
+            )),
+            "ag2.events.input_events.UrlInput" => Self::url(kind()?, field(part, "url")?),
+            "ag2.events.input_events.FileIdInput" => Self::file_id(
+                field(part, "file_id")?,
+                serde_json::from_value(part["filename"].clone())?,
+            ),
+            "ag2.events.input_events.BinaryInput" => {
+                let data = STANDARD
+                    .decode(field(&part["data"], "__bytes__")?)
+                    .map_err(|_| Error::Config("invalid base64 input".into()))?;
+                Self::new(Part::Binary(BinaryInput {
+                    kind: kind()?,
+                    data,
+                    media_type: field(part, "media_type")?.to_owned(),
+                    vendor_metadata: metadata(part, "vendor_metadata")?,
+                }))
+            }
+            tag => return Err(Error::UnsupportedEvent(tag.into())),
+        };
+        input.metadata = metadata(part, "metadata")?;
+        Ok(input)
     }
-    Err(Error::UnsupportedEvent(v["__event__"].to_string()))
+}
+fn metadata(value: &Value, key: &str) -> Result<serde_json::Map<String, Value>, Error> {
+    match value.get(key) {
+        None => Ok(Default::default()),
+        Some(raw) => Ok(serde_json::from_value(unescape(raw))?),
+    }
+}
+fn inputs(value: &Value) -> Result<Vec<Input>, Error> {
+    value["parts"]
+        .as_array()
+        .ok_or_else(|| Error::Config("missing input parts".into()))?
+        .iter()
+        .map(Input::from_event)
+        .collect()
+}
+fn tool_result(value: &Value) -> Result<ToolResult, Error> {
+    let data = &value["result"]["data"];
+    Ok(ToolResult {
+        parts: inputs(data)?,
+        final_answer: data["final"].as_bool().unwrap_or(false),
+        metadata: metadata(data, "metadata")?,
+    })
 }
 fn escape(v: &Value) -> Value {
     match v {

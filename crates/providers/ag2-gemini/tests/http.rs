@@ -114,3 +114,47 @@ async fn blocked_prompt_returns_provider_error() {
     server.finish().await;
     assert!(error.to_string().contains("blocked"));
 }
+#[tokio::test]
+async fn user_and_function_media_are_distinct_from_text_parts() {
+    use ag2_core::{Input, Message, ModelRequest, Role};
+    let server = Server::json(json!({"candidates":[{"content":{"parts":[{"text":"ok"}]}}]})).await;
+    let msg = Message::from_parts(
+        Role::User,
+        vec![
+            Input::video(b"abc", "video/mp4"),
+            Input::image_url("https://example.com/x.jpg?raw=true"),
+            Input::file_id("files/abc", None),
+        ],
+    );
+    let mut result = Message::from_parts(
+        Role::Tool,
+        vec![Input::text("ok"), Input::image(b"pic", "image/png")],
+    );
+    result.tool_call_id = Some("id".into());
+    result.name = Some("map".into());
+    let request = ModelRequest {
+        messages: vec![msg, result],
+        ..Default::default()
+    };
+    GeminiConfig::new("mock")
+        .http_client(Server::client())
+        .base_url(&server.url)
+        .api_key("key")
+        .complete(request, DeltaSink::default())
+        .await
+        .unwrap();
+    let contents = &server.finish().await.body["contents"];
+    let parts = &contents[0]["parts"];
+    assert_eq!(
+        parts[0]["inlineData"],
+        json!({"data":"YWJj","mimeType":"video/mp4"})
+    );
+    assert_eq!(parts[1]["fileData"]["mimeType"], "image/jpeg");
+    assert_eq!(
+        parts[2]["fileData"]["fileUri"],
+        "https://generativelanguage.googleapis.com/v1beta/files/abc"
+    );
+    let reply = &contents[1]["parts"][0]["functionResponse"];
+    assert_eq!(reply["response"]["result"], "ok");
+    assert_eq!(reply["parts"][0]["inlineData"]["data"], "cGlj");
+}

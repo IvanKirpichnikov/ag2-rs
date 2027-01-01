@@ -281,16 +281,16 @@ impl<O: Output, P: Provider> Agent<O, P> {
             output: PhantomData,
         })
     }
-    pub async fn ask(&self, text: impl Into<String>) -> Result<AgentReply<O>, Error> {
+    pub async fn ask(&self, text: impl Into<Prompt>) -> Result<AgentReply<O>, Error> {
         self.conversation()?.ask(text).await
     }
     pub async fn ask_as<T: Output>(
         &self,
-        text: impl Into<String>,
+        text: impl Into<Prompt>,
     ) -> Result<AgentReply<T, O>, Error> {
         self.conversation()?.ask_as(text).await
     }
-    pub fn run(&self, text: impl Into<String>) -> Result<AgentRun<O>, Error> {
+    pub fn run(&self, text: impl Into<Prompt>) -> Result<AgentRun<O>, Error> {
         Ok(self.conversation()?.run(text))
     }
     pub async fn resume(&self, events: Vec<Event>) -> Result<AgentReply<O>, Error> {
@@ -352,7 +352,7 @@ impl<O: Output, P: Provider> Agent<O, P> {
                         owner: Some(&req.context.scope),
                     };
                     let reply = turn
-                        .execute::<O>(Start::Ask(text), budget, CancellationToken::new())
+                        .execute::<O>(Start::Ask(text.into()), budget, CancellationToken::new())
                         .await;
                     if !matches!(conversation.config.inheritance, Inheritance::SharedSession) {
                         conversation.close().await;
@@ -382,7 +382,7 @@ impl<D> Clone for Conversation<D> {
     }
 }
 pub(crate) enum Start {
-    Ask(String),
+    Ask(Prompt),
     Resume(Vec<Event>),
     Approve(PendingApproval, bool),
     Recover,
@@ -432,15 +432,15 @@ impl<D: Output> Conversation<D> {
             detached: false,
         }
     }
-    pub fn run(&self, text: impl Into<String>) -> AgentRun<D> {
+    pub fn run(&self, text: impl Into<Prompt>) -> AgentRun<D> {
         self.launch(Start::Ask(text.into()))
     }
-    pub async fn ask(&self, text: impl Into<String>) -> Result<AgentReply<D>, Error> {
+    pub async fn ask(&self, text: impl Into<Prompt>) -> Result<AgentReply<D>, Error> {
         self.run(text).result().await
     }
     pub async fn ask_as<O: Output>(
         &self,
-        text: impl Into<String>,
+        text: impl Into<Prompt>,
     ) -> Result<AgentReply<O, D>, Error> {
         self.launch::<O>(Start::Ask(text.into())).result().await
     }
@@ -466,10 +466,10 @@ pub struct AgentReply<O = String, D = O> {
     pub tool_errors: Vec<Error>,
 }
 impl<O, D: Output> AgentReply<O, D> {
-    pub async fn ask(&self, text: impl Into<String>) -> Result<AgentReply<D>, Error> {
+    pub async fn ask(&self, text: impl Into<Prompt>) -> Result<AgentReply<D>, Error> {
         self.conversation.ask(text).await
     }
-    pub fn run(&self, text: impl Into<String>) -> AgentRun<D> {
+    pub fn run(&self, text: impl Into<Prompt>) -> AgentRun<D> {
         self.conversation.run(text)
     }
     pub async fn history(&self) -> Result<Vec<Event>, Error> {
@@ -477,17 +477,45 @@ impl<O, D: Output> AgentReply<O, D> {
     }
     pub async fn ask_as<T: Output>(
         &self,
-        text: impl Into<String>,
+        text: impl Into<Prompt>,
     ) -> Result<AgentReply<T, D>, Error> {
         self.conversation.ask_as(text).await
     }
 }
 pub(crate) fn response_schema<O: Output>() -> Option<Value> {
-    (TypeId::of::<O>() != TypeId::of::<String>()).then(schema::<O>)
+    if TypeId::of::<O>() == TypeId::of::<String>() {
+        return None;
+    }
+    let response = schema::<O>();
+    if response["type"] == "object" {
+        return Some(response);
+    }
+    // AG2 embeds primitives, tuples, lists and unions under "data". Generate
+    // the outer schema together with its definitions so local refs stay valid.
+    #[derive(JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Embedded<T> {
+        data: T,
+    }
+    Some(schema::<Embedded<O>>())
 }
 pub(crate) fn decode<O: Output>(body: &str) -> Result<O, Error> {
     if TypeId::of::<O>() == TypeId::of::<String>() {
         return Ok(serde_json::from_value(Value::String(body.into()))?);
+    }
+    // Plain JSON remains valid for tools returning a typed value directly and
+    // scripted providers. Never unwrap a struct that has its own "data" field.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Embedded<T> {
+        data: T,
+    }
+    if body.trim_start().starts_with('{')
+        && schema::<O>()["type"] != "object"
+        && let Ok(value) = serde_json::from_str::<Embedded<O>>(body)
+    {
+        return Ok(value.data);
     }
     Ok(serde_json::from_str(body)?)
 }

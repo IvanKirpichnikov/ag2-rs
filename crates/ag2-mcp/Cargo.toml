@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 ag2-core.workspace = true
+base64.workspace = true
 reqwest.workspace = true
 rmcp = { version = "3.17.1", default-features = false, features = [
     "client", "server", "transport-io", "transport-child-process",

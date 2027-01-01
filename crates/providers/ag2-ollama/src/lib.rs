@@ -20,13 +20,29 @@ impl OllamaConfig {
         self.base_url(host)
     }
 
-    fn body(&self, request: ModelRequest) -> Value {
+    fn body(&self, request: ModelRequest) -> Result<Value, Error> {
         let config = &self.0;
         let messages: Vec<Value> = request
             .messages
             .iter()
             .map(|message| {
                 let mut item = json!({"role":message.role,"content":message.content});
+                let mut images = vec![];
+                for input in &message.parts {
+                    match &input.part {
+                        ag2_core::Part::Text { .. } | ag2_core::Part::Data { .. } => {}
+                        ag2_core::Part::Binary(b)
+                            if b.kind == ag2_core::BinaryType::Image
+                                && message.role == Role::User =>
+                        {
+                            images.push(b.base64())
+                        }
+                        _ => return Err(input.unsupported("Ollama")),
+                    }
+                }
+                if !images.is_empty() {
+                    item["images"] = json!(images);
+                }
                 if message.role == Role::Tool
                     && let Some(name) = &message.name
                 {
@@ -43,9 +59,9 @@ impl OllamaConfig {
                         })
                         .collect();
                 }
-                item
+                Ok(item)
             })
-            .collect();
+            .collect::<Result<_, Error>>()?;
         let mut body = json!({"model":config.model,"stream":config.streaming,"messages":messages});
         let mut options = json!({});
         config.sampling(&mut options, "top_p");
@@ -63,7 +79,7 @@ impl OllamaConfig {
         if let Some(schema) = request.response_schema {
             body["format"] = schema;
         }
-        body
+        Ok(body)
     }
 }
 
@@ -80,7 +96,7 @@ impl Provider for OllamaConfig {
         } else {
             "api/chat"
         };
-        let mut builder = config.request(path, self.body(request))?;
+        let mut builder = config.request(path, self.body(request)?)?;
         if let Some(key) = config.key(&["OLLAMA_API_KEY"]) {
             builder = builder.bearer_auth(key);
         }

@@ -33,7 +33,7 @@ async fn executes_a_tool_and_preserves_history() {
     assert_eq!(requests[2].messages.len(), 6);
     assert_eq!(requests[3].messages.len(), 2);
     assert_eq!(
-        requests[2].response_schema.as_ref().unwrap()["type"],
+        requests[2].response_schema.as_ref().unwrap()["properties"]["data"]["type"],
         "integer"
     );
     assert!(matches!(

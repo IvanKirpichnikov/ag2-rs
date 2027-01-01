@@ -14,16 +14,88 @@ provider_config!(
     "https://api.anthropic.com"
 );
 
+fn content(message: &ag2_core::Message) -> Result<Value, Error> {
+    use ag2_core::{BinaryType as Kind, Part};
+    if message.parts.is_empty() {
+        return Ok(Value::String(message.content.clone()));
+    }
+    let mut blocks = Vec::new();
+    for input in &message.parts {
+        let unsupported = || input.unsupported("Anthropic");
+        if let Some(text) = input.as_text() {
+            blocks.push(json!({"type":"text","text":text}));
+            continue;
+        }
+        let block = match &input.part {
+            Part::Url { url, kind } => {
+                let kind = match kind {
+                    Kind::Image => "image",
+                    Kind::Binary | Kind::Document => "document",
+                    _ => return Err(unsupported()),
+                };
+                json!({"type":kind,"source":{"type":"url","url":url}})
+            }
+            Part::FileId { file_id, filename } => {
+                let ext = filename
+                    .as_deref()
+                    .and_then(|n| n.rsplit_once('.'))
+                    .map(|(_, e)| e.to_ascii_lowercase());
+                let image = matches!(
+                    ext.as_deref(),
+                    Some("jpg" | "jpeg" | "gif" | "webp" | "png")
+                );
+                json!({"type":if image {"image"} else {"document"},"source":{"type":"file","file_id":file_id}})
+            }
+            Part::Binary(b) => {
+                let mut item = match (b.kind, b.media_type.as_str()) {
+                    (Kind::Document, "text/plain") => {
+                        let text = std::str::from_utf8(&b.data).map_err(|_| unsupported())?;
+                        json!({"type":"document","source":{"type":"text","media_type":"text/plain","data":text}})
+                    }
+                    (Kind::Image, "image/jpeg" | "image/png" | "image/gif" | "image/webp")
+                    | (Kind::Document, "application/pdf") => {
+                        json!({"type":if b.kind==Kind::Image{"image"}else{"document"},
+                          "source":{"type":"base64","media_type":b.media_type,"data":b.base64()}})
+                    }
+                    _ => return Err(unsupported()),
+                };
+                if let Some(citations) = b.vendor_metadata.get("citations") {
+                    if b.kind != Kind::Document || !citations["enabled"].is_boolean() {
+                        return Err(unsupported());
+                    }
+                    item["citations"] = json!({"enabled":citations["enabled"]});
+                }
+                if let Some(cache) = b.vendor_metadata.get("cache_control") {
+                    if cache["type"] != "ephemeral"
+                        || !matches!(
+                            cache.get("ttl").map(Value::as_str),
+                            None | Some(Some("5m" | "1h"))
+                        )
+                    {
+                        return Err(unsupported());
+                    }
+                    item["cache_control"] = cache.clone();
+                }
+                item
+            }
+            _ => return Err(unsupported()),
+        };
+        blocks.push(block);
+    }
+    Ok(Value::Array(blocks))
+}
+
 fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
     let mut system = vec![];
     let mut messages: Vec<Value> = vec![];
     let mut pending = vec![];
     for message in request.messages {
         if message.role == Role::Tool {
+            let blocks = content(&message)?;
             let id = message
                 .tool_call_id
                 .ok_or_else(|| config.error("tool result missing call id"))?;
-            pending.push(json!({"type":"tool_result","tool_use_id":id,"content":message.content}));
+            pending.push(json!({"type":"tool_result","tool_use_id":id,"content":blocks}));
             continue;
         }
         if !pending.is_empty() {
@@ -55,7 +127,7 @@ fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
                 }));
                 messages.push(json!({"role":"assistant","content":blocks}));
             }
-            Role::User => messages.push(json!({"role":"user","content":message.content})),
+            Role::User => messages.push(json!({"role":"user","content":content(&message)?})),
             Role::Tool => unreachable!(),
         }
     }

@@ -79,6 +79,9 @@ impl<D: Output> Turn<'_, D> {
         let mut events = self.history().await?;
         match start {
             Start::Ask(text) => {
+                if text.0.is_empty() {
+                    return Err(Error::Config("a prompt needs at least one input".into()));
+                }
                 if let Some(Event::PendingApproval { id, calls }) = events.last() {
                     return Err(self.pending(id, calls));
                 }
@@ -152,6 +155,18 @@ impl<D: Output> Turn<'_, D> {
             .collect::<Vec<_>>();
         let output = response_schema::<O>();
         loop {
+            if let Some(batch) = events.last()
+                && let Some((body, event)) = batch.final_reply()?
+            {
+                self.record(&mut events, vec![event]).await?;
+                return Ok(AgentReply {
+                    content: decode(&body)?,
+                    body,
+                    usage: budget.usage(),
+                    conversation: self.conversation.clone(),
+                    tool_errors: errors,
+                });
+            }
             let request = ModelRequest {
                 messages: messages.clone(),
                 tools: tools.clone(),
@@ -345,7 +360,7 @@ impl<D: Output> Turn<'_, D> {
         scope: &Scope,
         budget: &Budget,
         approval: Option<bool>,
-    ) -> Result<Value, Error> {
+    ) -> Result<ToolResult, Error> {
         let tool = self
             .config
             .tools
@@ -363,7 +378,7 @@ impl<D: Output> Turn<'_, D> {
                     .await?
             };
             if !allowed {
-                return Ok(Value::String("Tool call denied by user".into()));
+                return Ok(ToolResult::new("Tool call denied by user"));
             }
         }
         let action = scope.child(DefaultScope::Action)?;
