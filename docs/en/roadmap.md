@@ -2,7 +2,7 @@
 
 [Home](../../README.md) · [Guide](guide.md) · [Port status](status.md) · [Русский](../ru/roadmap.md)
 
-**81 issues** · [38 completed](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [43 open](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [25 ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
+**81 issues** · [39 completed](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [42 open](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [25 ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
 
 The goal is to port the public workflows and persistence formats of [the `ag2` package in AG2 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2). The Rust library runs without Python. Differential tests use Python as the reference. Compatibility with the older `autogen` API has not been assessed separately.
 
@@ -10,7 +10,7 @@ The initial assessment used [revision `941d1ef`](https://github.com/IvanKirpichn
 
 ## Where to start
 
-The next issues with no outstanding dependencies are #39, #40, #41. Check the acceptance criteria in each issue and attach the results.
+The next issues with no outstanding dependencies are #40, #41, #42. Check the acceptance criteria in each issue and attach the results.
 
 Stages group work by area. Open dependencies determine the order. When closing an issue, update both checklists and the `ready-for-agent` label on newly unblocked work. [GitHub](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5) has the current status.
 
@@ -20,8 +20,8 @@ Stages group work by area. Open dependencies determine the order. When closing a
 | [2. Model clients](#2-model-clients) | 11 | 0 | 0 |
 | [3. Storage, collaboration and initial integrations](#3-storage-collaboration-and-initial-integrations) | 8 | 0 | 0 |
 | [4. Compatibility and reproducible checks](#4-compatibility-and-reproducible-checks) | 6 | 0 | 0 |
-| [5. Agent configuration, memory and background tasks](#5-agent-configuration-memory-and-background-tasks) | 1 | 9 | 6 |
-| [6. Model capabilities and built-in tools](#6-model-capabilities-and-built-in-tools) | 0 | 9 | 6 |
+| [5. Agent configuration, memory and background tasks](#5-agent-configuration-memory-and-background-tasks) | 2 | 8 | 5 |
+| [6. Model capabilities and built-in tools](#6-model-capabilities-and-built-in-tools) | 0 | 9 | 7 |
 | [7. Remote agents and client interfaces](#7-remote-agents-and-client-interfaces) | 0 | 13 | 5 |
 | [8. Observability, evaluation and voice](#8-observability-evaluation-and-voice) | 0 | 9 | 7 |
 | [9. Migration checks and release preparation](#9-migration-checks-and-release-preparation) | 0 | 3 | 1 |
@@ -88,7 +88,7 @@ State can survive a restart. The current `Hub` runs in process. Python interoper
 The goal is to preserve behavior across runs. Applications can configure an agent, isolate conversations, manage history size and continue from a checkpoint.
 
 - [x] [#38 Resolve prompts and variables per turn](https://github.com/IvanKirpichnikov/ag2-rs/issues/38)
-- [ ] [#39 Install plugins and resolve dynamic toolsets](https://github.com/IvanKirpichnikov/ag2-rs/issues/39)
+- [x] [#39 Install plugins and resolve dynamic toolsets](https://github.com/IvanKirpichnikov/ag2-rs/issues/39)
 - [ ] [#40 Build an agent from a portable AgentSpec](https://github.com/IvanKirpichnikov/ag2-rs/issues/40)
 - [ ] [#41 Request free-form and structured human input](https://github.com/IvanKirpichnikov/ag2-rs/issues/41)
 - [ ] [#42 Track Task progress, cancellation and checkpoints](https://github.com/IvanKirpichnikov/ag2-rs/issues/42)
@@ -96,7 +96,7 @@ The goal is to preserve behavior across runs. Applications can configure an agen
 - [ ] [#44 Assemble the model context with history and token policies](https://github.com/IvanKirpichnikov/ag2-rs/issues/44)
 - [ ] [#45 Compact history while preserving replay boundaries](https://github.com/IvanKirpichnikov/ag2-rs/issues/45) · after #44
 - [ ] [#46 Add a SQLite knowledge store](https://github.com/IvanKirpichnikov/ag2-rs/issues/46)
-- [ ] [#47 Maintain working and episodic memory across conversations](https://github.com/IvanKirpichnikov/ag2-rs/issues/47) · after #39, #44
+- [ ] [#47 Maintain working and episodic memory across conversations](https://github.com/IvanKirpichnikov/ag2-rs/issues/47) · after #44
 
 ## 6. Model capabilities and built-in tools
 
@@ -108,7 +108,7 @@ Extensions stay optional. Each crate documents supported operations and exercise
 - [ ] [#51 Expose provider-hosted retrieval, search and generation tools](https://github.com/IvanKirpichnikov/ag2-rs/issues/51)
 - [ ] [#52 Manage provider-hosted code tools and containers](https://github.com/IvanKirpichnikov/ag2-rs/issues/52) · after #48
 - [ ] [#53 Add DuckDuckGo, Tavily and Perplexity search tools](https://github.com/IvanKirpichnikov/ag2-rs/issues/53)
-- [ ] [#54 Discover and load skills from a directory](https://github.com/IvanKirpichnikov/ag2-rs/issues/54) · after #39
+- [ ] [#54 Discover and load skills from a directory](https://github.com/IvanKirpichnikov/ag2-rs/issues/54)
 - [ ] [#55 Constrain local filesystem, shell and code tools](https://github.com/IvanKirpichnikov/ag2-rs/issues/55)
 - [ ] [#56 Run tools through optional sandbox backends](https://github.com/IvanKirpichnikov/ag2-rs/issues/56) · after #55
 
