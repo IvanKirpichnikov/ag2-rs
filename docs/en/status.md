@@ -1,0 +1,24 @@
+# AG2 1.4.5 port status
+
+[Guide](guide.md) · [Русский](../ru/status.md) · [Upstream](https://github.com/ag2ai/ag2/tree/v1.4.5)
+
+Version `0.1.0` is the first milestone. The workspace contains 15 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential check requires Python.
+
+| Area | Available | Coverage boundary |
+| --- | --- | --- |
+| Agent | Conversations, typed responses per turn or conversation, streamed text, cancellation | Core text and tool scenarios |
+| Tools | `#[tool]`, `Tool`, Froodi, Tower layers, limits, approvals and recovery | Rust checks input and result types. Missing tool dependencies surface at invocation |
+| Models | OpenAI Responses and Chat Completions, Anthropic, Gemini and Ollama | HTTP tests with local fixtures including SSE and NDJSON. Live models and accounts remain unverified |
+| Storage | Memory, Unix files, Redis, Pub/Sub and JSONL logs | Use one conversation owner for ordinary turns. Atomic approval consumption specifically prevents duplicate decisions |
+| Collaboration | Subagents, local `Hub`, four protocols, logging and replay | `Hub` agent registration accepts text output. A server for remote participants is pending |
+| Compatibility | Requests, responses, tool calls and results | One seven-event scenario compared with Python. Timestamps and missing usage counts are normalized |
+
+Unrecognized events are preserved as `Event::Unknown`. Execution stops at unsupported events. `PendingApproval` and additional provider metadata use Rust extensions. Try a copy of your own history before migrating it.
+
+## Remaining work
+
+- Extend differential coverage to other event formats, structured replies, errors, multimodal data and interrupted calls.
+- Port additional providers, MCP, A2A, ACP and AG-UI, remote collaboration and observability integrations.
+- Add real-time interfaces, voice workflows and the remaining user-facing tools from Python AG2.
+
+The `full` feature enables every available integration in this release. The packages have yet to be published to crates.io.

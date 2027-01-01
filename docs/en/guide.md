@@ -1,0 +1,100 @@
+# AG2 for Rust guide
+
+[Home](../../README.md) · [Port status](status.md) · [Русский](../ru/guide.md)
+
+## Conversations and types
+
+Use Rust 1.89 or newer. Construct an `Agent` once and clone it across handlers. Each `agent.ask` opens a fresh conversation. Continue with `reply.ask` or pass a stable ID to `agent.conversation_with_id`. Scope IDs to the user and project. Within one agent, turns on the same live conversation run in sequence.
+
+By default `reply.content` is a `String`. Use `.response_schema::<Answer>()` on the agent or `reply.ask_as::<Answer>(...)` for a single turn. Derive `serde::Deserialize` and `schemars::JsonSchema` on your response struct. The raw text remains available in `reply.body`. Schema support varies across providers. A struct with required fields is a good starting point for external models.
+
+In the [multiplication example](../../crates/ag2/examples/agent.rs) the model requests a tool call, receives the product and replies. The next turn returns a `u32`. For your own script, enable `testing` and use `ag2::testing::{Step, TestConfig}`. Each conversation starts at the beginning of the script. Use `.persistent()` to share one cursor. Inspect the requests received by the model via `.requests()`.
+
+## Providers
+
+Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::new("my-model")`. Use `.base_url(...)` to select a custom endpoint and `.streaming(true)` for streamed text. Only select trusted endpoints because requests can include credentials and conversation history.
+
+| Package | Configuration | Environment |
+| --- | --- | --- |
+| `ag2-openai` | `OpenAIResponsesConfig`, `OpenAICompletionsConfig` | `OPENAI_API_KEY` |
+| `ag2-anthropic` | `AnthropicConfig` | `ANTHROPIC_API_KEY` |
+| `ag2-gemini` | `GeminiConfig` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
+| `ag2-ollama` | `OllamaConfig` | Local use needs no key. `OLLAMA_API_KEY` is optional |
+
+Use `DynProvider::new` to select a provider at runtime. A custom client implements `Provider` and sends text chunks through `DeltaSink`.
+
+## Streaming
+
+Subscribe before starting the run. A full `Wait` queue pauses the publisher, so drain the queue while the agent runs. This snippet fits inside an async function returning `Result<(), ag2::Error>` with the `testing` feature enabled.
+
+```rust
+use ag2::{Agent, Event, OverflowPolicy, testing::{Step, TestConfig}};
+
+let model = TestConfig::new([Step::Stream(vec!["Hello".into(), "!".into()])]);
+let agent = Agent::new("demo", model);
+let mut run = agent.run("Start")?;
+let mut events = run.subscribe(8, OverflowPolicy::Wait).await?;
+run.start();
+while let Some(event) = events.recv().await {
+    if let Event::TextDelta(text) = event {
+        print!("{text}");
+    }
+}
+let reply = run.result().await?;
+assert_eq!(reply.body, "Hello!");
+reply.conversation.close().await;
+```
+
+`run.subscribe` receives events for one run and ends after the queue drains. `conversation.subscribe` stays active across turns. `DropNewest` counts skipped events in `missed()`. `Error` reports delivery failures. Dropping `AgentRun` requests cancellation. Use `cancel().await` to wait for cleanup or `detach()` to obtain a background task handle.
+
+## Tools and Froodi
+
+`#[tool]` derives a schema from named function arguments and a description from doc comments. For a manual implementation, define `Tool` with associated types `Input`, `Output` and `Error`. Synchronous functions run on the Tokio thread. Move blocking I/O or heavy computation into `spawn_blocking`.
+
+`Inject<T>`, `InjectTransient<T>` and `Context` stay out of the model schema. Register dependencies in Froodi. Pass a cloned container via `.typed_container(app.clone())` or `.container(app.clone())` and close the external container after all conversations. Froodi checks the typed registration graph. Individual tool dependencies are resolved at invocation. The [lifecycle tests](../../crates/ag2/tests/lifecycle.rs) demonstrate both container types.
+
+A conversation owns a `Session`, each turn gets a `Request`, and each tool invocation gets an `Action`. Use `context.step(|step| async move { ... })` for a nested operation. Call `conversation.close().await` to wait for session cleanup.
+
+Tools run concurrently by default. `Concurrency::Limited` caps simultaneous calls and `Sequential` runs one at a time. Results reach the model in call order. Error details stay in `reply.tool_errors` by default. A `ToolErrors::Public` renderer is responsible for sanitizing text sent to the model. Add Tower layers through `Agent::model_layer` and `RegisteredTool::layer`.
+
+## Approval and recovery
+
+Register `RegisteredTool::new(tool).approval_required()`. A Tower service in `.approval_handler(...)` can answer during a turn. Without a handler the agent persists the batch and returns `Error::ApprovalRequired(pending)`. Check the user's permissions and review all arguments. Resume via `agent.approve(*pending, allow).await`. The decision applies to all gated calls in the batch. Built-in histories consume the marker atomically to prevent duplicate decisions. External effects still need their own idempotency guarantees.
+
+Pass `Arc::new(ag2::storage::FsHistory::new(path))` to `.history(...)` or use `RedisHistory::connect(url).await?`. To recover after a restart, reopen the same conversation and call `recover()`. By default only tools marked `.idempotent()` are eligible for automatic retry. On `Error::Unresolved` check the external operation before proceeding. To use `resume(events)`, supply a trusted transcript ending in a model request or a complete batch of tool results. This replaces the conversation history.
+
+`KnowledgeStore` stores bytes separately from `History`. `EventBus` provides live delivery. Keep `FsHistory` and `FsKnowledgeStore` in separate private directories. Restrict access to `knowledge::EventLogWriter` logs because they can include messages and tool arguments.
+
+## Multiple agents
+
+`parent.tool(child.as_tool("Check the calculation"))` adds a `task_<name>` tool with an `objective` and optional `context`. By default children share `App` and get independent sessions. Set `Inheritance` to share a session or use an independent container.
+
+`Limits` covers depth, model and tool calls, time and tokens for a run including its children. A child's own limit can be isolated or propagated through `ChildFailure`. Reaching a parent limit stops that run. Soft token accounting uses actual consumption and may overshoot on the final request. Strict accounting requires a certified upper bound from `Provider::token_bound` before dispatch.
+
+For peer collaboration enable `network`. The [team example](../../crates/ag2/examples/team.rs) registers agents in a `Hub`, opens a `Discussion` and runs three turns. Other options include `Consulting`, `ConversationProtocol`, `Workflow` and custom implementations of `ChannelProtocol`. `FileWal` supports channel recovery. Register the handlers again after restarting.
+
+## Verification
+
+Run the following from the repository root with one Cargo job. HTTP tests use loopback listeners and require no paid APIs.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy -j 1 --workspace --all-targets --all-features --locked -- -D warnings
+RUST_TEST_THREADS=1 cargo test -j 1 --workspace --all-features --locked
+cargo +1.89.0 check -j 1 --workspace --all-targets --all-features --locked
+```
+
+On Linux you can also pin the whole process to one available logical CPU and lower its priority. This example uses CPU 0.
+
+```sh
+taskset -c 0 nice -n 19 ionice -c 3 env RUST_TEST_THREADS=1 TOKIO_WORKER_THREADS=1 cargo test -j 1 --workspace --all-features --locked
+```
+
+For additional checks, use a dedicated test Redis and a Python virtual environment with `ag2==1.4.5` installed.
+
+```sh
+AG2_TEST_REDIS_URL=redis://127.0.0.1:6379/15 RUST_TEST_THREADS=1 cargo test -j 1 -p ag2-redis --test redis -- --ignored
+CARGO_BUILD_JOBS=1 python3 tests/compatibility/compare.py
+```
+
+The [Python comparison](../../tests/compatibility/compare.py) checks a tool call, dialogue isolation, serialization and resuming from Python events. See [port status](status.md) for coverage limits.
