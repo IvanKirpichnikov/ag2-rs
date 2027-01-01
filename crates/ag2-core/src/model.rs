@@ -36,6 +36,9 @@ pub enum Error {
     Limit(Limit),
     #[error("approval is required before invoking the tool")]
     ApprovalRequired(Box<crate::PendingApproval>),
+    /// A client must supply the results for these calls before this turn can continue.
+    #[error("client tool results required")]
+    ClientToolsRequired(Vec<ToolCall>),
     #[error("conversation closed")]
     Closed,
     #[error("tool call {0} has no recorded outcome")]

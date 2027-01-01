@@ -10,6 +10,12 @@ By default `reply.content` is a `String`. Use `.response_schema::<Answer>()` on 
 
 In the [multiplication example](../../crates/ag2/examples/agent.rs) the model requests a tool call, receives the product and replies. The next turn returns a `u32`. For your own script, enable `testing` and use `ag2::testing::{Step, TestConfig}`. Each conversation starts at the beginning of the script. Use `.persistent()` to share one cursor. Inspect the requests received by the model via `.requests()`.
 
+## Client tools
+
+Register schemas via `agent.client_tools([schema])?` and keep an explicit `agent.conversation()?`. On `Error::ClientToolsRequired(calls)`, forward those calls to the client. Local calls in the same batch have already completed. Submit the client responses with `conversation.client_results([(call.id, ToolResult::new("ok"))]).await?`. Include every pending ID in one batch. Duplicate submissions, missing answers and attempts to replace a local result fail.
+
+Use `resume_run`, `approve_run` or `client_results_run` to subscribe before continuing. Inspect `reply.metadata` for the final model or tool metadata.
+
 ## Attachments and tool results
 
 `ask`, `ask_as` and `run` accept a string, a single `Input` or an ordered array of inputs. Use `Vec<Input>` for a dynamic list. This example reads bytes from a trusted source.

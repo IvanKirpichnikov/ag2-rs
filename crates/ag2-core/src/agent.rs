@@ -84,6 +84,7 @@ pub(crate) struct Config {
     pub model: ModelService,
     pub bound: Bound,
     pub tools: BTreeMap<String, RegisteredTool>,
+    pub client_tools: BTreeMap<String, ToolSchema>,
     pub history: Arc<dyn History>,
     pub bus: Arc<dyn EventBus>,
     pub app: Arc<Scope>,
@@ -96,6 +97,23 @@ pub(crate) struct Config {
     pub inheritance: Inheritance,
     pub child_failure: ChildFailure,
     pub max_output_tokens: Option<u64>,
+}
+impl Config {
+    pub fn is_client_tool(&self, name: &str) -> bool {
+        self.client_tools.contains_key(name) && !self.tools.contains_key(name)
+    }
+    pub fn tool_schemas(&self) -> Vec<ToolSchema> {
+        self.tools
+            .values()
+            .map(|t| t.schema.clone())
+            .chain(
+                self.client_tools
+                    .values()
+                    .filter(|t| self.is_client_tool(&t.name))
+                    .cloned(),
+            )
+            .collect()
+    }
 }
 pub(crate) struct Session {
     pub id: String,
@@ -136,6 +154,7 @@ impl<P: Provider> Agent<String, P> {
             app: Scope::root(),
             sessions: Default::default(),
             tools: Default::default(),
+            client_tools: Default::default(),
             limits: Default::default(),
             concurrency: Default::default(),
             tool_errors: Default::default(),
@@ -165,6 +184,37 @@ impl<O: Output, P: Provider> Agent<O, P> {
     pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
         self.config_mut().prompt = prompt.into();
         self
+    }
+    /// Append trusted guidance while preserving the original system prompt.
+    pub fn append_prompt(mut self, text: impl AsRef<str>) -> Self {
+        let prompt = &mut self.config_mut().prompt;
+        if !prompt.is_empty() && !text.as_ref().is_empty() {
+            prompt.push('\n');
+        }
+        prompt.push_str(text.as_ref());
+        self
+    }
+    /// Advertise tools that the caller will run externally, without registering
+    /// any executable service. Client tools cannot override local tools.
+    pub fn client_tools(
+        mut self,
+        tools: impl IntoIterator<Item = ToolSchema>,
+    ) -> Result<Self, Error> {
+        let cfg = self.config_mut();
+        for tool in tools {
+            if tool.name.trim().is_empty()
+                || cfg.tools.contains_key(&tool.name)
+                || cfg.client_tools.contains_key(&tool.name)
+                || !tool.parameters.is_object()
+            {
+                return Err(Error::Config("invalid or duplicate client tool".into()));
+            }
+            cfg.client_tools.insert(tool.name.clone(), tool);
+        }
+        Ok(self)
+    }
+    pub fn tool_schemas(&self) -> Vec<ToolSchema> {
+        self.config.tool_schemas()
     }
     pub fn response_schema<T: Output>(self) -> Agent<T, P> {
         Agent {
@@ -385,6 +435,7 @@ pub(crate) enum Start {
     Ask(Prompt),
     Resume(Vec<Event>),
     Approve(PendingApproval, bool),
+    ClientResults(Vec<(String, ToolResult)>),
     Recover,
 }
 impl<D: Output> Conversation<D> {
@@ -444,15 +495,35 @@ impl<D: Output> Conversation<D> {
     ) -> Result<AgentReply<O, D>, Error> {
         self.launch::<O>(Start::Ask(text.into())).result().await
     }
+    /// Seed history and subscribe before the first event of the resumed turn.
+    pub fn resume_run(&self, events: Vec<Event>) -> AgentRun<D> {
+        self.launch(Start::Resume(events))
+    }
     pub async fn resume(&self, events: Vec<Event>) -> Result<AgentReply<D>, Error> {
-        self.launch(Start::Resume(events)).result().await
+        self.resume_run(events).result().await
     }
     pub async fn approve(
         &self,
         pending: PendingApproval,
         allow: bool,
     ) -> Result<AgentReply<D>, Error> {
-        self.launch(Start::Approve(pending, allow)).result().await
+        self.approve_run(pending, allow).result().await
+    }
+    pub fn approve_run(&self, pending: PendingApproval, allow: bool) -> AgentRun<D> {
+        self.launch(Start::Approve(pending, allow))
+    }
+    /// Supply exactly one result per outstanding client call, in any order.
+    pub fn client_results_run(
+        &self,
+        results: impl IntoIterator<Item = (String, ToolResult)>,
+    ) -> AgentRun<D> {
+        self.launch(Start::ClientResults(results.into_iter().collect()))
+    }
+    pub async fn client_results(
+        &self,
+        results: impl IntoIterator<Item = (String, ToolResult)>,
+    ) -> Result<AgentReply<D>, Error> {
+        self.client_results_run(results).result().await
     }
     pub async fn recover(&self) -> Result<AgentReply<D>, Error> {
         self.launch(Start::Recover).result().await
@@ -461,6 +532,8 @@ impl<D: Output> Conversation<D> {
 pub struct AgentReply<O = String, D = O> {
     pub body: String,
     pub content: O,
+    /// Metadata from the final model response or the tool that finished the turn.
+    pub metadata: Value,
     pub usage: Usage,
     pub conversation: Conversation<D>,
     pub tool_errors: Vec<Error>,

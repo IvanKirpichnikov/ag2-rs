@@ -129,6 +129,40 @@ impl<D: Output> Turn<'_, D> {
                 self.batch(&mut events, scope, budget, &mut errors, Some(allow), false)
                     .await?;
             }
+            Start::ClientResults(results) => {
+                if let Some(Event::PendingApproval { id, calls }) = events.last() {
+                    return Err(self.pending(id, calls));
+                }
+                let calls = outstanding(&events)?;
+                let mut completed = completed_calls(&events);
+                let mut supplied = HashMap::new();
+                for (id, output) in results {
+                    if output.final_answer || supplied.insert(id, output).is_some() {
+                        return Err(Error::Config("invalid client tool result".into()));
+                    }
+                }
+                let mut ordered = Vec::new();
+                let mut fresh = Vec::new();
+                for call in &calls {
+                    if let Some(result) = completed.remove(&call.id) {
+                        ordered.push(result);
+                    } else if cfg.is_client_tool(&call.name) {
+                        let output = supplied
+                            .remove(&call.id)
+                            .ok_or_else(|| Error::Config("missing client tool result".into()))?;
+                        let event = Event::result(call, output);
+                        fresh.push(event.clone());
+                        ordered.push(event);
+                    } else {
+                        return Err(Error::Unresolved(call.id.clone()));
+                    }
+                }
+                if !supplied.is_empty() || fresh.is_empty() {
+                    return Err(Error::Config("unmatched client tool results".into()));
+                }
+                fresh.push(Event::results(&ordered));
+                self.record(&mut events, fresh).await?;
+            }
             Start::Recover => {
                 if let Some(Event::PendingApproval { id, calls }) = events.last() {
                     return Err(self.pending(id, calls));
@@ -148,20 +182,17 @@ impl<D: Output> Turn<'_, D> {
         if !cfg.prompt.is_empty() {
             messages.insert(0, Message::new(Role::System, &cfg.prompt));
         }
-        let tools = cfg
-            .tools
-            .values()
-            .map(|t| t.schema.clone())
-            .collect::<Vec<_>>();
+        let tools = cfg.tool_schemas();
         let output = response_schema::<O>();
         loop {
             if let Some(batch) = events.last()
-                && let Some((body, event)) = batch.final_reply()?
+                && let Some((body, metadata, event)) = batch.final_reply()?
             {
                 self.record(&mut events, vec![event]).await?;
                 return Ok(AgentReply {
                     content: decode(&body)?,
                     body,
+                    metadata,
                     usage: budget.usage(),
                     conversation: self.conversation.clone(),
                     tool_errors: errors,
@@ -212,6 +243,7 @@ impl<D: Output> Turn<'_, D> {
                 return Ok(AgentReply {
                     content: decode(&response.content)?,
                     body: response.content,
+                    metadata: response.metadata,
                     usage: budget.usage(),
                     conversation: self.conversation.clone(),
                     tool_errors: errors,
@@ -244,19 +276,9 @@ impl<D: Output> Turn<'_, D> {
         let calls = outstanding(events)?;
         let mut completed = HashMap::new();
         if recovering {
-            for event in events
-                .iter()
-                .rev()
-                .take_while(|e| !matches!(e, Event::ModelResponse(_)))
-            {
-                if let Event::ToolResult(v) = event
-                    && let Some(id) = v["parent_id"].as_str()
-                {
-                    completed.insert(id.to_owned(), event.clone());
-                }
-            }
+            completed = completed_calls(events);
             for call in &calls {
-                if completed.contains_key(&call.id) {
+                if completed.contains_key(&call.id) || cfg.is_client_tool(&call.name) {
                     continue;
                 }
                 let retry = match cfg.recovery {
@@ -271,7 +293,9 @@ impl<D: Output> Turn<'_, D> {
                 }
             }
         }
-        let gated = |c: &ToolCall| cfg.tools.get(&c.name).is_some_and(|t| t.approval);
+        let gated = |c: &ToolCall| {
+            !completed.contains_key(&c.id) && cfg.tools.get(&c.name).is_some_and(|t| t.approval)
+        };
         if approval.is_none() && cfg.approval.is_none() && calls.iter().any(gated) {
             let id = new_id();
             self.record(
@@ -289,11 +313,23 @@ impl<D: Output> Turn<'_, D> {
             Concurrency::Limited(n) => n.get(),
             Concurrency::Sequential => 1,
         };
-        budget.tools(calls.len().saturating_sub(completed.len()))?;
+        let clients = calls
+            .iter()
+            .filter(|c| cfg.is_client_tool(&c.name) && !completed.contains_key(&c.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let count = calls.len().saturating_sub(completed.len());
+        budget.tools(if recovering {
+            count.saturating_sub(clients.len())
+        } else {
+            count
+        })?;
         let work = calls
             .iter()
             .enumerate()
-            .filter(|(_, call)| !completed.contains_key(&call.id))
+            .filter(|(_, call)| {
+                !completed.contains_key(&call.id) && !cfg.is_client_tool(&call.name)
+            })
             .map(|(i, call)| async move {
                 let (event, error) = self.run_tool(call, scope, budget, approval).await?;
                 Ok::<_, Error>((i, event, error))
@@ -311,6 +347,9 @@ impl<D: Output> Turn<'_, D> {
             // Journal each completion immediately; the aggregate follows model call order.
             self.record(events, vec![event.clone()]).await?;
             results[i] = Some(event);
+        }
+        if !clients.is_empty() {
+            return Err(Error::ClientToolsRequired(clients));
         }
         let ordered = results
             .into_iter()
@@ -404,6 +443,22 @@ impl<D: Output> Turn<'_, D> {
         action.close().await;
         result
     }
+}
+fn completed_calls(events: &[Event]) -> HashMap<String, Event> {
+    events
+        .iter()
+        .rev()
+        .take_while(|e| {
+            !matches!(
+                e,
+                Event::ModelResponse(_) | Event::ToolResults(_) | Event::ModelRequest(_)
+            )
+        })
+        .filter_map(|event| match event {
+            Event::ToolResult(v) => Some((v["parent_id"].as_str()?.to_owned(), event.clone())),
+            _ => None,
+        })
+        .collect()
 }
 fn outstanding(events: &[Event]) -> Result<Vec<ToolCall>, Error> {
     for event in events.iter().rev() {

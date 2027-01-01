@@ -120,7 +120,7 @@ impl Event {
         }))
     }
     /// Read the first final result in model call order, including on recovery.
-    pub(crate) fn final_reply(&self) -> Result<Option<(String, Event)>, Error> {
+    pub(crate) fn final_reply(&self) -> Result<Option<(String, Value, Event)>, Error> {
         let Self::ToolResults(v) = self else {
             return Ok(None);
         };
@@ -135,12 +135,19 @@ impl Event {
                 let mut event = Self::response(&ModelResponse::text(&body));
                 if let Self::ModelResponse(v) = &mut event {
                     v["response_force"] = Value::Bool(true);
-                    v["message"]["metadata"] = escape(&Value::Object(result.metadata));
+                    v["message"]["metadata"] = escape(&Value::Object(result.metadata.clone()));
                 }
-                return Ok(Some((body, event)));
+                return Ok(Some((body, Value::Object(result.metadata), event)));
             }
         }
         Ok(None)
+    }
+    /// Decode the parts of an individual tool result, including a redacted error.
+    pub fn tool_output(&self) -> Result<ToolResult, Error> {
+        match self {
+            Self::ToolResult(v) => tool_result(v),
+            _ => Err(Error::Config("expected a tool result".into())),
+        }
     }
     pub fn results(events: &[Event]) -> Self {
         Self::ToolResults(
@@ -202,6 +209,9 @@ impl Event {
                         msg.name = r["name"].as_str().map(String::from);
                         if !output.metadata.is_empty() {
                             msg.metadata = Value::Object(output.metadata);
+                        }
+                        if r["__event__"] == "ag2.events.tool_events.ToolErrorEvent" {
+                            msg.metadata["is_error"] = Value::Bool(true);
                         }
                         messages.push(msg);
                     }
