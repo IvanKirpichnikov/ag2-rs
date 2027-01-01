@@ -2,7 +2,7 @@
 
 [Home](../../README.md) · [Guide](guide.md) · [Port status](status.md) · [Русский](../ru/roadmap.md)
 
-**81 issues** · [41 completed](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [40 open](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [28 ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
+**81 issues** · [42 completed](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [39 open](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [29 ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
 
 The goal is to port the public workflows and persistence formats of [the `ag2` package in AG2 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2). The Rust library runs without Python. Differential tests use Python as the reference. Compatibility with the older `autogen` API has not been assessed separately.
 
@@ -10,7 +10,7 @@ The initial assessment used [revision `941d1ef`](https://github.com/IvanKirpichn
 
 ## Where to start
 
-The next issues with no outstanding dependencies are #42, #44, #46. Check the acceptance criteria in each issue and attach the results.
+The next issues with no outstanding dependencies are #43, #44, #46. Check the acceptance criteria in each issue and attach the results.
 
 Stages group work by area. Open dependencies determine the order. When closing an issue, update both checklists and the `ready-for-agent` label on newly unblocked work. [GitHub](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5) has the current status.
 
@@ -20,9 +20,9 @@ Stages group work by area. Open dependencies determine the order. When closing a
 | [2. Model clients](#2-model-clients) | 11 | 0 | 0 |
 | [3. Storage, collaboration and initial integrations](#3-storage-collaboration-and-initial-integrations) | 8 | 0 | 0 |
 | [4. Compatibility and reproducible checks](#4-compatibility-and-reproducible-checks) | 6 | 0 | 0 |
-| [5. Agent configuration, memory and background tasks](#5-agent-configuration-memory-and-background-tasks) | 4 | 6 | 3 |
+| [5. Agent configuration, memory and background tasks](#5-agent-configuration-memory-and-background-tasks) | 5 | 5 | 3 |
 | [6. Model capabilities and built-in tools](#6-model-capabilities-and-built-in-tools) | 0 | 9 | 7 |
-| [7. Remote agents and client interfaces](#7-remote-agents-and-client-interfaces) | 0 | 13 | 8 |
+| [7. Remote agents and client interfaces](#7-remote-agents-and-client-interfaces) | 0 | 13 | 9 |
 | [8. Observability, evaluation and voice](#8-observability-evaluation-and-voice) | 0 | 9 | 8 |
 | [9. Migration checks and release preparation](#9-migration-checks-and-release-preparation) | 0 | 3 | 2 |
 
@@ -91,8 +91,8 @@ The goal is to preserve behavior across runs. Applications can configure an agen
 - [x] [#39 Install plugins and resolve dynamic toolsets](https://github.com/IvanKirpichnikov/ag2-rs/issues/39)
 - [x] [#40 Build an agent from a portable AgentSpec](https://github.com/IvanKirpichnikov/ag2-rs/issues/40)
 - [x] [#41 Request free-form and structured human input](https://github.com/IvanKirpichnikov/ag2-rs/issues/41)
-- [ ] [#42 Track Task progress, cancellation and checkpoints](https://github.com/IvanKirpichnikov/ag2-rs/issues/42)
-- [ ] [#43 Run background agents and retrieve their results](https://github.com/IvanKirpichnikov/ag2-rs/issues/43) · after #42
+- [x] [#42 Track Task progress, cancellation and checkpoints](https://github.com/IvanKirpichnikov/ag2-rs/issues/42)
+- [ ] [#43 Run background agents and retrieve their results](https://github.com/IvanKirpichnikov/ag2-rs/issues/43)
 - [ ] [#44 Assemble the model context with history and token policies](https://github.com/IvanKirpichnikov/ag2-rs/issues/44)
 - [ ] [#45 Compact history while preserving replay boundaries](https://github.com/IvanKirpichnikov/ag2-rs/issues/45) · after #44
 - [ ] [#46 Add a SQLite knowledge store](https://github.com/IvanKirpichnikov/ag2-rs/issues/46)
@@ -117,7 +117,7 @@ Extensions stay optional. Each crate documents supported operations and exercise
 Each client or server can be checked against its Python AG2 counterpart. Bidirectional tests cover conversation identity, participant permissions and cancellation.
 
 - [ ] [#57 Connect remote Hub participants over WebSocket](https://github.com/IvanKirpichnikov/ag2-rs/issues/57)
-- [ ] [#58 Mirror tasks, checkpoints and participant roles in the Hub](https://github.com/IvanKirpichnikov/ag2-rs/issues/58) · after #42, #57
+- [ ] [#58 Mirror tasks, checkpoints and participant roles in the Hub](https://github.com/IvanKirpichnikov/ag2-rs/issues/58) · after #57
 - [ ] [#59 Expose a Rust agent as an A2A 1.0 server](https://github.com/IvanKirpichnikov/ag2-rs/issues/59)
 - [ ] [#60 Call an A2A 1.0 agent from Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/60)
 - [ ] [#61 Add gRPC transport and A2A task notifications](https://github.com/IvanKirpichnikov/ag2-rs/issues/61) · after #59, #60
@@ -126,7 +126,7 @@ Each client or server can be checked against its Python AG2 counterpart. Bidirec
 - [ ] [#64 Expose MCP resources, templates and prompts](https://github.com/IvanKirpichnikov/ag2-rs/issues/64)
 - [ ] [#65 Support MCP elicitation and client sampling](https://github.com/IvanKirpichnikov/ag2-rs/issues/65)
 - [ ] [#66 Serve interactive MCP Apps resources and actions](https://github.com/IvanKirpichnikov/ag2-rs/issues/66) · after #64
-- [ ] [#67 Stream task updates and input requests over AG-UI](https://github.com/IvanKirpichnikov/ag2-rs/issues/67) · after #42
+- [ ] [#67 Stream task updates and input requests over AG-UI](https://github.com/IvanKirpichnikov/ag2-rs/issues/67)
 - [ ] [#68 Render A2UI updates and handle client actions](https://github.com/IvanKirpichnikov/ag2-rs/issues/68) · after #59
 - [ ] [#69 Exchange messages with NLIP agents](https://github.com/IvanKirpichnikov/ag2-rs/issues/69)
 

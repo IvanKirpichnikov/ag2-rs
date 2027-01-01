@@ -2,7 +2,7 @@
 
 [Начало](../../README.ru.md) · [Руководство](guide.md) · [Статус переноса](status.md) · [English](../en/roadmap.md)
 
-**81 задача** · [Выполнено 41](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [Открыто 40](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [Можно начинать 28](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
+**81 задача** · [Выполнено 42](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [Открыто 39](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [Можно начинать 29](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
 
 Цель — перенести публичные сценарии [пакета `ag2` версии 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2) и форматы сохранённых данных. Библиотека работает на Rust без Python. Эталонная реализация на Python нужна для сравнительных проверок. Совместимость с более ранним API `autogen` отдельно не оценивалась.
 
@@ -10,7 +10,7 @@
 
 ## С чего начать
 
-Ближайшие задачи без открытых зависимостей — #42, #44, #46. Для каждой проверьте критерии из описания и приложите результаты к задаче.
+Ближайшие задачи без открытых зависимостей — #43, #44, #46. Для каждой проверьте критерии из описания и приложите результаты к задаче.
 
 Этапы группируют задачи по области работы. Очерёдность определяют открытые зависимости. При завершении задачи обновляйте обе версии списка и метку `ready-for-agent` у разблокированных задач. Актуальные статусы доступны [в GitHub](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5).
 
@@ -20,9 +20,9 @@
 | [2. Базовые клиенты моделей](#2-базовые-клиенты-моделей) | 11 | 0 | 0 |
 | [3. Хранение, совместная работа и первые интеграции](#3-хранение-совместная-работа-и-первые-интеграции) | 8 | 0 | 0 |
 | [4. Совместимость и воспроизводимые проверки](#4-совместимость-и-воспроизводимые-проверки) | 6 | 0 | 0 |
-| [5. Сборка агентов, память и фоновые задачи](#5-сборка-агентов-память-и-фоновые-задачи) | 4 | 6 | 3 |
+| [5. Сборка агентов, память и фоновые задачи](#5-сборка-агентов-память-и-фоновые-задачи) | 5 | 5 | 3 |
 | [6. Возможности моделей и готовые инструменты](#6-возможности-моделей-и-готовые-инструменты) | 0 | 9 | 7 |
-| [7. Удалённые агенты и интерфейсы клиентов](#7-удалённые-агенты-и-интерфейсы-клиентов) | 0 | 13 | 8 |
+| [7. Удалённые агенты и интерфейсы клиентов](#7-удалённые-агенты-и-интерфейсы-клиентов) | 0 | 13 | 9 |
 | [8. Наблюдаемость, оценка и голос](#8-наблюдаемость-оценка-и-голос) | 0 | 9 | 8 |
 | [9. Проверка переноса и подготовка поставки](#9-проверка-переноса-и-подготовка-поставки) | 0 | 3 | 2 |
 
@@ -91,8 +91,8 @@
 - [x] [#39 Подключать плагины и динамические наборы инструментов](https://github.com/IvanKirpichnikov/ag2-rs/issues/39)
 - [x] [#40 Собирать агента из переносимого AgentSpec](https://github.com/IvanKirpichnikov/ag2-rs/issues/40)
 - [x] [#41 Запрашивать текст и структурированный ввод у человека](https://github.com/IvanKirpichnikov/ag2-rs/issues/41)
-- [ ] [#42 Вести Task с прогрессом, отменой и контрольными точками](https://github.com/IvanKirpichnikov/ag2-rs/issues/42)
-- [ ] [#43 Запускать дочерних агентов в фоне и получать их результат](https://github.com/IvanKirpichnikov/ag2-rs/issues/43) · после #42
+- [x] [#42 Вести Task с прогрессом, отменой и контрольными точками](https://github.com/IvanKirpichnikov/ag2-rs/issues/42)
+- [ ] [#43 Запускать дочерних агентов в фоне и получать их результат](https://github.com/IvanKirpichnikov/ag2-rs/issues/43)
 - [ ] [#44 Формировать контекст по политикам истории и токенов](https://github.com/IvanKirpichnikov/ag2-rs/issues/44)
 - [ ] [#45 Сжимать историю с возможностью безопасного продолжения](https://github.com/IvanKirpichnikov/ag2-rs/issues/45) · после #44
 - [ ] [#46 Добавить SQLite как хранилище знаний](https://github.com/IvanKirpichnikov/ag2-rs/issues/46)
@@ -117,7 +117,7 @@
 Клиент и сервер каждого протокола можно проверять независимо с соответствующей стороной Python AG2. Для двусторонних вызовов важны адресация диалога, права участника и отмена.
 
 - [ ] [#57 Подключать удалённых участников к Hub по WebSocket](https://github.com/IvanKirpichnikov/ag2-rs/issues/57)
-- [ ] [#58 Передавать задачи, контрольные точки и роли через Hub](https://github.com/IvanKirpichnikov/ag2-rs/issues/58) · после #42, #57
+- [ ] [#58 Передавать задачи, контрольные точки и роли через Hub](https://github.com/IvanKirpichnikov/ag2-rs/issues/58) · после #57
 - [ ] [#59 Опубликовать Rust-агента как сервер A2A 1.0](https://github.com/IvanKirpichnikov/ag2-rs/issues/59)
 - [ ] [#60 Вызывать удалённого агента по A2A 1.0 из Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/60)
 - [ ] [#61 Добавить gRPC и уведомления о задачах A2A](https://github.com/IvanKirpichnikov/ag2-rs/issues/61) · после #59, #60
@@ -126,7 +126,7 @@
 - [ ] [#64 Открыть доступ к ресурсам, шаблонам и подсказкам MCP](https://github.com/IvanKirpichnikov/ag2-rs/issues/64)
 - [ ] [#65 Поддержать запросы ввода и семплирование у клиента MCP](https://github.com/IvanKirpichnikov/ag2-rs/issues/65)
 - [ ] [#66 Передавать интерактивные ресурсы и действия MCP Apps](https://github.com/IvanKirpichnikov/ag2-rs/issues/66) · после #64
-- [ ] [#67 Передавать задачи и запросы ввода через AG-UI](https://github.com/IvanKirpichnikov/ag2-rs/issues/67) · после #42
+- [ ] [#67 Передавать задачи и запросы ввода через AG-UI](https://github.com/IvanKirpichnikov/ag2-rs/issues/67)
 - [ ] [#68 Создавать интерфейс A2UI и обрабатывать действия клиента](https://github.com/IvanKirpichnikov/ag2-rs/issues/68) · после #59
 - [ ] [#69 Обмениваться сообщениями с агентами NLIP](https://github.com/IvanKirpichnikov/ag2-rs/issues/69)
 
