@@ -7,9 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    any::TypeId,
     collections::{BTreeMap, HashMap},
-    marker::PhantomData,
     num::NonZeroUsize,
     sync::{Arc, Mutex, Weak},
 };
@@ -126,14 +124,14 @@ pub(crate) struct Session {
 pub struct Agent<O = String, P = DynProvider> {
     pub(crate) config: Arc<Config>,
     provider: Arc<P>,
-    output: PhantomData<fn() -> O>,
+    output: ResponseSchema<O>,
 }
 impl<O, P> Clone for Agent<O, P> {
     fn clone(&self) -> Self {
         Self {
             config: self.config.clone(),
             provider: self.provider.clone(),
-            output: PhantomData,
+            output: self.output.clone(),
         }
     }
 }
@@ -170,11 +168,11 @@ impl<P: Provider> Agent<String, P> {
         Self {
             config: Arc::new(config),
             provider,
-            output: PhantomData,
+            output: ResponseSchema::new(),
         }
     }
 }
-impl<O: Output, P: Provider> Agent<O, P> {
+impl<O: Send + 'static, P: Provider> Agent<O, P> {
     fn config_mut(&mut self) -> &mut Config {
         Arc::make_mut(&mut self.config)
     }
@@ -226,10 +224,14 @@ impl<O: Output, P: Provider> Agent<O, P> {
         self.config.tool_schemas()
     }
     pub fn response_schema<T: Output>(self) -> Agent<T, P> {
+        self.response(ResponseSchema::<T>::new())
+    }
+    /// Configure a native, prompted or transformed response for every turn.
+    pub fn response<T: Send + 'static>(self, output: impl Into<ResponseSchema<T>>) -> Agent<T, P> {
         Agent {
             provider: self.provider,
             config: self.config,
-            output: PhantomData,
+            output: output.into(),
         }
     }
     pub fn tool(mut self, tool: impl Into<RegisteredTool>) -> Self {
@@ -338,7 +340,7 @@ impl<O: Output, P: Provider> Agent<O, P> {
         Ok(Conversation {
             config: self.config.clone(),
             session,
-            output: PhantomData,
+            output: self.output.clone(),
         })
     }
     pub async fn ask(&self, text: impl Into<Prompt>) -> Result<AgentReply<O>, Error> {
@@ -349,6 +351,20 @@ impl<O: Output, P: Provider> Agent<O, P> {
         text: impl Into<Prompt>,
     ) -> Result<AgentReply<T, O>, Error> {
         self.conversation()?.ask_as(text).await
+    }
+    pub async fn ask_with<T: Send + 'static>(
+        &self,
+        text: impl Into<Prompt>,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> Result<AgentReply<T, O>, Error> {
+        self.conversation()?.ask_with(text, output).await
+    }
+    pub fn run_with<T: Send + 'static>(
+        &self,
+        text: impl Into<Prompt>,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> Result<AgentRun<T, O>, Error> {
+        Ok(self.conversation()?.run_with(text, output))
     }
     pub fn run(&self, text: impl Into<Prompt>) -> Result<AgentRun<O>, Error> {
         Ok(self.conversation()?.run(text))
@@ -415,7 +431,7 @@ impl<O: Output, P: Provider> Agent<O, P> {
                             scope,
                             gate: Default::default(),
                         }),
-                        output: PhantomData,
+                        output: child.output.clone(),
                     };
                     let turn = Turn {
                         conversation: &conversation,
@@ -423,7 +439,12 @@ impl<O: Output, P: Provider> Agent<O, P> {
                         owner: Some(&req.context.scope),
                     };
                     let reply = turn
-                        .execute::<O>(Start::Ask(text.into()), budget, CancellationToken::new())
+                        .execute(
+                            Start::Ask(text.into()),
+                            budget,
+                            CancellationToken::new(),
+                            &conversation.output,
+                        )
                         .await;
                     if !matches!(conversation.config.inheritance, Inheritance::SharedSession) {
                         conversation.close().await;
@@ -441,14 +462,14 @@ pub(crate) fn new_id() -> String {
 pub struct Conversation<D = String> {
     pub(crate) config: Arc<Config>,
     pub(crate) session: Arc<Session>,
-    output: PhantomData<fn() -> D>,
+    output: ResponseSchema<D>,
 }
 impl<D> Clone for Conversation<D> {
     fn clone(&self) -> Self {
         Self {
             config: self.config.clone(),
             session: self.session.clone(),
-            output: PhantomData,
+            output: self.output.clone(),
         }
     }
 }
@@ -459,7 +480,7 @@ pub(crate) enum Start {
     ClientResults(Vec<(String, ToolResult)>),
     Recover,
 }
-impl<D: Output> Conversation<D> {
+impl<D: Send + 'static> Conversation<D> {
     pub fn id(&self) -> &str {
         &self.session.id
     }
@@ -481,7 +502,14 @@ impl<D: Output> Conversation<D> {
     ) -> Result<Subscription, Error> {
         self.config.bus.subscribe(self.id(), capacity, policy).await
     }
-    fn launch<O: Output>(&self, start: Start) -> AgentRun<O, D> {
+    fn launch(&self, start: Start) -> AgentRun<D> {
+        self.launch_with(start, self.output.clone())
+    }
+    fn launch_with<O: Send + 'static>(
+        &self,
+        start: Start,
+        output: ResponseSchema<O>,
+    ) -> AgentRun<O, D> {
         let conversation = self.clone();
         let token = CancellationToken::new();
         let cancel = token.clone();
@@ -506,7 +534,7 @@ impl<D: Output> Conversation<D> {
                 bus,
                 owner: None,
             };
-            turn.execute(start, budget, cancel).await
+            turn.execute(start, budget, cancel, &output).await
         });
         AgentRun {
             conversation: self.clone(),
@@ -527,7 +555,63 @@ impl<D: Output> Conversation<D> {
         &self,
         text: impl Into<Prompt>,
     ) -> Result<AgentReply<O, D>, Error> {
-        self.launch::<O>(Start::Ask(text.into())).result().await
+        self.ask_with(text, ResponseSchema::<O>::new()).await
+    }
+    /// This contract is scoped to one run. The reply retains the original conversation.
+    pub fn run_with<T: Send + 'static>(
+        &self,
+        text: impl Into<Prompt>,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> AgentRun<T, D> {
+        self.launch_with(Start::Ask(text.into()), output.into())
+    }
+    pub async fn ask_with<T: Send + 'static>(
+        &self,
+        text: impl Into<Prompt>,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> Result<AgentReply<T, D>, Error> {
+        self.run_with(text, output).result().await
+    }
+    /// Explicitly reapply a one-turn contract after an interruption. Neither
+    /// the callable nor request-scoped dependencies are serialized into history.
+    pub async fn resume_with<T: Send + 'static>(
+        &self,
+        events: Vec<Event>,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> Result<AgentReply<T, D>, Error> {
+        self.launch_with(Start::Resume(events), output.into())
+            .result()
+            .await
+    }
+    pub async fn recover_with<T: Send + 'static>(
+        &self,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> Result<AgentReply<T, D>, Error> {
+        self.launch_with(Start::Recover, output.into())
+            .result()
+            .await
+    }
+    pub async fn approve_with<T: Send + 'static>(
+        &self,
+        pending: PendingApproval,
+        allow: bool,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> Result<AgentReply<T, D>, Error> {
+        self.launch_with(Start::Approve(pending, allow), output.into())
+            .result()
+            .await
+    }
+    pub async fn client_results_with<T: Send + 'static>(
+        &self,
+        results: impl IntoIterator<Item = (String, ToolResult)>,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> Result<AgentReply<T, D>, Error> {
+        self.launch_with(
+            Start::ClientResults(results.into_iter().collect()),
+            output.into(),
+        )
+        .result()
+        .await
     }
     /// Seed history and subscribe before the first event of the resumed turn.
     pub fn resume_run(&self, events: Vec<Event>) -> AgentRun<D> {
@@ -576,7 +660,14 @@ pub struct AgentReply<O = String, D = O> {
     pub conversation: Conversation<D>,
     pub tool_errors: Vec<Error>,
 }
-impl<O, D: Output> AgentReply<O, D> {
+impl<O, D: Send + 'static> AgentReply<O, D> {
+    pub async fn ask_with<T: Send + 'static>(
+        &self,
+        text: impl Into<Prompt>,
+        output: impl Into<ResponseSchema<T>>,
+    ) -> Result<AgentReply<T, D>, Error> {
+        self.conversation.ask_with(text, output).await
+    }
     pub async fn ask(&self, text: impl Into<Prompt>) -> Result<AgentReply<D>, Error> {
         self.conversation.ask(text).await
     }
@@ -593,44 +684,6 @@ impl<O, D: Output> AgentReply<O, D> {
         self.conversation.ask_as(text).await
     }
 }
-pub(crate) fn response_schema<O: Output>() -> Option<Value> {
-    if TypeId::of::<O>() == TypeId::of::<String>() {
-        return None;
-    }
-    let response = schema::<O>();
-    if response["type"] == "object" {
-        return Some(response);
-    }
-    // AG2 embeds primitives, tuples, lists and unions under "data". Generate
-    // the outer schema together with its definitions so local refs stay valid.
-    #[derive(JsonSchema)]
-    #[serde(deny_unknown_fields)]
-    #[allow(dead_code)]
-    struct Embedded<T> {
-        data: T,
-    }
-    Some(schema::<Embedded<O>>())
-}
-pub(crate) fn decode<O: Output>(body: &str) -> Result<O, Error> {
-    if TypeId::of::<O>() == TypeId::of::<String>() {
-        return Ok(serde_json::from_value(Value::String(body.into()))?);
-    }
-    // Plain JSON remains valid for tools returning a typed value directly and
-    // scripted providers. Never unwrap a struct that has its own "data" field.
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Embedded<T> {
-        data: T,
-    }
-    if body.trim_start().starts_with('{')
-        && schema::<O>()["type"] != "object"
-        && let Ok(value) = serde_json::from_str::<Embedded<O>>(body)
-    {
-        return Ok(value.data);
-    }
-    Ok(serde_json::from_str(body)?)
-}
-
 type RunResult<O, D> = Result<AgentReply<O, D>, Error>;
 type Join<O, D> = tokio::task::JoinHandle<RunResult<O, D>>;
 /// Subscribe before starting. Dropping this handle signals cancellation unless detached.
@@ -643,7 +696,7 @@ pub struct AgentRun<O = String, D = O> {
     handle: Option<Join<O, D>>,
     detached: bool,
 }
-impl<O: Output, D: Output> AgentRun<O, D> {
+impl<O: Send + 'static, D: Send + 'static> AgentRun<O, D> {
     /// Subscribe before starting the run. The future owns only the queue
     /// address, so it remains Send inside a multithreaded request handler.
     pub fn subscribe(

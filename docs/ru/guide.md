@@ -10,6 +10,31 @@
 
 В [примере с умножением](../../crates/ag2/examples/agent.rs) модель запрашивает инструмент, получает число и отвечает. Следующая реплика возвращает `u32`. Для собственного сценария включите `testing` и используйте `ag2::testing::{Step, TestConfig}`. Каждый диалог читает сценарий с начала. Вызов `.persistent()` создаёт общий курсор. Метод `.requests()` возвращает запросы, которые получила модель.
 
+## Схема и преобразование ответа
+
+`response_schema::<T>()` передаёт схему в параметры запроса модели. Если модель принимает только инструкции, выберите `PromptedSchema::<T>::new()`. Схема добавится в системное сообщение, а поле `response_schema` в запросе останется пустым. Для своей формулировки используйте `.template("Верни JSON по схеме {schema}")`. В обоих случаях Rust проверяет ответ при десериализации.
+
+```rust
+use ag2::{Agent, PromptedSchema, ResponseSchema};
+
+let agent = Agent::new("desk", model).response(PromptedSchema::<u32>::new());
+let parse_count = ResponseSchema::<String>::new().map(|text| {
+    text.trim().parse::<u32>()
+});
+let reply = agent.ask_with("Ответь числом", parse_count).await?;
+let next = reply.ask("Ещё одно число").await?;
+```
+
+Метод `response` задаёт обработчик агента. Методы `ask_with` и `run_with` меняют его на один запуск. В примере первая реплика использует обычный текст, а следующая снова запрашивает JSON с полем `data`. В `reply.body` остаётся исходная строка, в `reply.content` находится результат преобразования.
+
+- `ResponseSchema::<Wire>::new().map(...)` описывает модели тип `Wire`. Обработчик возвращает `Result<T, E>`. Прикладному типу `T` достаточно `Send + 'static`.
+- Для асинхронного обработчика используйте `.then(|value, ctx| async move { ... })`. До закрытия области запроса доступны `ctx.get::<Service>().await` через Froodi, `ctx.body()`, `ctx.metadata` и `ctx.conversation_id`. Вызовите `.prompted()` после преобразования, чтобы передать схему `Wire` в инструкции.
+- Если ход прервало подтверждение, запрос к клиенту или перезапуск, явно передайте ту же схему в `approve_with`, `client_results_with`, `recover_with` или `resume_with` у диалога. Код обработчика не хранится в истории.
+
+Ошибка `Error::Response(e)` сообщает категорию и, если возможно, позицию в JSON. В `Display` и `Debug` нет текста модели и подробностей ошибки приложения. Метод `e.body()`, сама история и события модели содержат исходный ответ. Давайте доступ к ним только доверенным получателям. Ошибка проверки не повторяет запрос автоматически.
+
+Запустите [пример из четырёх реплик](../../crates/ag2/examples/responses.rs) командой `cargo run -p ag2 --example responses`.
+
 ## Расход токенов
 
 `reply.usage` содержит два счётчика для ограничений текущего запуска. Подробный отчёт `reply.usage_report` включает все вызовы моделей этого запуска, в том числе у дочерних агентов. Для нескольких ходов прочитайте отчёт из истории.
@@ -299,6 +324,7 @@ target/compat-env/bin/python tests/compatibility/compare_events.py
 target/compat-env/bin/python tests/compatibility/compare_replay.py
 target/compat-env/bin/python tests/compatibility/compare_media.py
 target/compat-env/bin/python tests/compatibility/compare_usage.py
+target/compat-env/bin/python tests/compatibility/compare_responses.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

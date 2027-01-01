@@ -104,6 +104,8 @@ jobs:
         run: python tests/compatibility/compare_media.py
       - name: Source usage, cache counters and delegation
         run: python tests/compatibility/compare_usage.py
+      - name: Prompted and custom typed responses
+        run: python tests/compatibility/compare_responses.py
       - name: MCP stdio in both directions
         run: python tests/compatibility/compare_mcp.py
       - name: AG-UI capabilities and streams

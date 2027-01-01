@@ -10,6 +10,31 @@ By default `reply.content` is a `String`. Use `.response_schema::<Answer>()` on 
 
 In the [multiplication example](../../crates/ag2/examples/agent.rs) the model requests a tool call, receives the product and replies. The next turn returns a `u32`. For your own script, enable `testing` and use `ag2::testing::{Step, TestConfig}`. Each conversation starts at the beginning of the script. Use `.persistent()` to share one cursor. Inspect the requests received by the model via `.requests()`.
 
+## Response schemas and transformations
+
+`response_schema::<T>()` sends the JSON schema as a native model option. For a provider that accepts instructions only, use `PromptedSchema::<T>::new()`. It appends the schema to the system message and leaves the request's `response_schema` empty. Use `.template("Return JSON matching {schema}")` for custom wording. Rust validates both modes during deserialization.
+
+```rust
+use ag2::{Agent, PromptedSchema, ResponseSchema};
+
+let agent = Agent::new("desk", model).response(PromptedSchema::<u32>::new());
+let parse_count = ResponseSchema::<String>::new().map(|text| {
+    text.trim().parse::<u32>()
+});
+let reply = agent.ask_with("Return a number", parse_count).await?;
+let next = reply.ask("One more number").await?;
+```
+
+`response` sets the agent's default. `ask_with` and `run_with` select a contract for one run. Here the first turn expects plain text and the next one returns to prompted JSON with a `data` field. `reply.body` retains the raw text and `reply.content` contains the converted value.
+
+- `ResponseSchema::<Wire>::new().map(...)` describes `Wire` to the model. The handler returns `Result<T, E>`. The application type `T` only requires `Send + 'static`.
+- For asynchronous processing use `.then(|value, ctx| async move { ... })`. Access Froodi services with `ctx.get::<Service>().await`, plus `ctx.body()`, `ctx.metadata` and `ctx.conversation_id` while the request scope is open. Call `.prompted()` after the transformation to put the `Wire` schema in the system message.
+- After an approval, a client request or a restart, explicitly pass the same contract to the conversation's `approve_with`, `client_results_with`, `recover_with` or `resume_with`. History never stores executable handlers.
+
+`Error::Response(e)` identifies the failure category and the JSON position when available. `Display` and `Debug` omit both the model text and application errors. Restrict access to `e.body()`, history and model events because they contain the original response. Validation failures do not trigger automatic retries.
+
+Run the [four-turn example](../../crates/ag2/examples/responses.rs) with `cargo run -p ag2 --example responses`.
+
 ## Token usage
 
 `reply.usage` provides the basic counters used for the current run's limits. `reply.usage_report` includes the individual calls made in this run, including those by child agents. Read the report from history to cover multiple turns.
@@ -299,6 +324,7 @@ target/compat-env/bin/python tests/compatibility/compare_events.py
 target/compat-env/bin/python tests/compatibility/compare_replay.py
 target/compat-env/bin/python tests/compatibility/compare_media.py
 target/compat-env/bin/python tests/compatibility/compare_usage.py
+target/compat-env/bin/python tests/compatibility/compare_responses.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

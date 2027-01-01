@@ -14,6 +14,8 @@ pub enum Error {
     Storage(String),
     #[error("invalid configuration: {0}")]
     Config(String),
+    #[error(transparent)]
+    Response(#[from] crate::ResponseError),
     #[error("invalid data: {0}")]
     Data(#[from] serde_json::Error),
     #[error("dependency: {0}")]

@@ -1,5 +1,5 @@
 use crate::{
-    agent::{Start, decode, new_id, response_schema},
+    agent::{Start, new_id},
     *,
 };
 use froodi::DefaultScope;
@@ -23,12 +23,13 @@ impl<D> std::ops::Deref for Turn<'_, D> {
         self.conversation
     }
 }
-impl<D: Output> Turn<'_, D> {
-    pub(crate) async fn execute<O: Output>(
+impl<D: Send + 'static> Turn<'_, D> {
+    pub(crate) async fn execute<O: Send + 'static>(
         &self,
         start: Start,
         budget: Budget,
         cancel: CancellationToken,
+        output: &ResponseSchema<O>,
     ) -> Result<AgentReply<O, D>, Error> {
         let _guard = tokio::select! {
             biased;
@@ -48,7 +49,7 @@ impl<D: Output> Turn<'_, D> {
             None
         };
         let result = self
-            .execute_scoped::<O>(start, budget, cancel.clone())
+            .execute_scoped(start, budget, cancel.clone(), output)
             .await;
         if let Some(id) = task {
             let task = TaskInfo::for_run(&self.config.name, &id);
@@ -69,11 +70,12 @@ impl<D: Output> Turn<'_, D> {
         result
     }
 
-    async fn execute_scoped<O: Output>(
+    async fn execute_scoped<O: Send + 'static>(
         &self,
         start: Start,
         budget: Budget,
         cancel: CancellationToken,
+        output: &ResponseSchema<O>,
     ) -> Result<AgentReply<O, D>, Error> {
         let request = self.session.scope.child(DefaultScope::Request)?;
         if let Some(owner) = self.owner {
@@ -93,7 +95,7 @@ impl<D: Output> Turn<'_, D> {
             biased;
             _=cancel.cancelled()=>Err(Error::Cancelled),
             _=deadline=>Err(Error::Limit(Limit::Time)),
-            r=self.drive(start,&request,&budget)=>r,
+            r=self.drive(start,&request,&budget,output)=>r,
         };
         request.close().await;
         result
@@ -108,11 +110,12 @@ impl<D: Output> Turn<'_, D> {
         Ok(())
     }
 
-    async fn drive<O: Output>(
+    async fn drive<O: Send + 'static>(
         &self,
         start: Start,
         scope: &Scope,
         budget: &Budget,
+        output: &ResponseSchema<O>,
     ) -> Result<AgentReply<O, D>, Error> {
         let cfg = &self.config;
         let mut errors = vec![];
@@ -262,18 +265,25 @@ impl<D: Output> Turn<'_, D> {
             }
         }
         let mut messages = Event::messages(&events)?;
-        if !cfg.prompt.is_empty() {
-            messages.insert(0, Message::new(Role::System, &cfg.prompt));
+        let mut prompt = cfg.prompt.clone();
+        if let Some(instruction) = output.system_prompt() {
+            if !prompt.is_empty() {
+                prompt.push('\n');
+            }
+            prompt.push_str(&instruction);
+        }
+        if !prompt.is_empty() {
+            messages.insert(0, Message::new(Role::System, prompt));
         }
         let tools = cfg.tool_schemas();
-        let output = response_schema::<O>();
+        let schema = output.json_schema().cloned();
         loop {
             if let Some(batch) = crate::replay::trigger(&events)
                 && let Some((body, metadata, event)) = batch.final_reply()?
             {
                 self.record(&mut events, vec![event]).await?;
                 return Ok(AgentReply {
-                    content: decode(&body)?,
+                    content: output.validate(&body, &metadata, self.id(), scope).await?,
                     parts: vec![Input::text(&body)],
                     body,
                     metadata,
@@ -286,7 +296,7 @@ impl<D: Output> Turn<'_, D> {
             let request = ModelRequest {
                 messages: messages.clone(),
                 tools: tools.clone(),
-                response_schema: output.clone(),
+                response_schema: schema.clone(),
                 max_output_tokens: cfg.max_output_tokens,
             };
             let reservation = budget.reserve((cfg.bound)(&request))?;
@@ -337,7 +347,9 @@ impl<D: Output> Turn<'_, D> {
             self.record(&mut events, batch).await?;
             if response.tool_calls.is_empty() {
                 return Ok(AgentReply {
-                    content: decode(&response.content)?,
+                    content: output
+                        .validate(&response.content, &response.metadata, self.id(), scope)
+                        .await?,
                     parts: if response.parts.is_empty() && !response.content.is_empty() {
                         vec![Input::text(&response.content)]
                     } else {
