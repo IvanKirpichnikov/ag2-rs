@@ -98,6 +98,10 @@ impl Output {
         let usage = event.usage();
         match event {
             AgentEvent::TextDelta(text) => self.delta(text).await?,
+            AgentEvent::TextChunk(raw) => {
+                self.delta(raw["content"].as_str().ok_or(())?.into())
+                    .await?
+            }
             AgentEvent::ModelResponse(response) => {
                 if self.message.is_none()
                     && let Some(content) = response["message"]["content"]

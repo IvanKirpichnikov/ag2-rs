@@ -165,6 +165,21 @@ Pass `Arc::new(ag2::storage::FsHistory::new(path))` to `.history(...)` or use `R
 
 For peer collaboration enable `network`. The [team example](../../crates/ag2/examples/team.rs) registers agents in a `Hub`, opens a `Discussion` and runs three turns. Other options include `Consulting`, `ConversationProtocol`, `Workflow` and custom implementations of `ChannelProtocol`. `FileWal` supports channel recovery. Register the handlers again after restarting.
 
+## Run and delegation events
+
+Enable `.capability("research")` and subscribe to the `AgentRun` before starting. The stream delivers `Event::Observation` with `TaskStarted`, the conversation events and a terminal observation. Calls without a capability retain the original stream. Rust publishes these observations to the event bus. Save them separately for durable auditing. They stay out of conversation history and model requests.
+
+| AG2 events | Fields retained on import | Rust behavior |
+| --- | --- | --- |
+| `TaskStarted`, `TaskProgress` | `task_id`, `agent_name`, `objective`, `spec`, `path`, expiry and progress data | New runs use the agent name for the objective. User input stays in the conversation |
+| `TaskCompleted` | `result`, `usage`, stream UUID and extensions | Opaque conversation IDs get a session UUID. New Rust events report per-run usage |
+| `TaskFailed`, `TaskCancelled`, `TaskExpired` | Exception data or cancellation reason when supplied | A local provider failure goes to the caller. Observers receive a generic error. A full queue cannot hold up cancellation |
+| Observers, compaction, aggregation and `EventLogFailed` | Names, strategy, counts, checkpoints, error details and extra fields | Records are available for auditing. Reading one never starts another operation |
+| `ChildEvent`, `DownEvent`, their transient variants and `DeliveryFailed` | Original inner event, path, direction, origin or failure reason | `Delegation::source_event` decodes the inner record without executing it |
+| `ToolErrorEvent`, `ToolNotFoundEvent` | Parent call, exception and original tool result | `tool_failure()` distinguishes errors. Model and UI see a generic message or an explicitly rendered `ToolErrors::Public` message |
+
+Observations preserve `created_at`, extension fields and the distinction between missing, null and empty values. Plain `TextDelta` timestamps are regenerated. Extended `TextChunk` records retain the original object. Python normalizes the exception class to `Exception` during decoding. Python archives may contain tracebacks with secrets. Keep raw JSON private.
+
 ## Verification
 
 [GitHub Actions](../../.github/workflows/ci.yml) checks changes on `master` and pull requests. The base suite uses local HTTP listeners and requires no model credentials. The [feature check](../../ci/check-features.sh) builds a minimal `ag2`, each provider separately and `full`. Run the following from the repository root to limit Cargo to one job and run tests serially.
@@ -191,15 +206,16 @@ CI starts a disposable Redis 8 service for the integration tests. Point the foll
 AG2_TEST_REDIS_URL=redis://127.0.0.1:6379/15 RUST_TEST_THREADS=1 cargo test -j 1 --locked -p ag2-redis --test redis -- --ignored
 ```
 
-To compare with Python AG2 1.4.5, install the [pinned dependencies](../../tests/compatibility/requirements.txt) in a separate Python 3.13 environment. All three scenarios run without external models.
+To compare with Python AG2 1.4.5, install the [pinned dependencies](../../tests/compatibility/requirements.txt) in a separate Python 3.13 environment. All scenarios run without external models.
 
 ```sh
 python3.13 -m venv target/compat-env
 target/compat-env/bin/python -m pip install -r tests/compatibility/requirements.txt
 export CARGO_BUILD_JOBS=1
 target/compat-env/bin/python tests/compatibility/compare.py
+target/compat-env/bin/python tests/compatibility/compare_events.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```
 
-The [baseline check](../../tests/compatibility/compare.py) covers events, tool calls and recovery from Python history. [MCP](../../tests/compatibility/compare_mcp.py) exercises stdio in both directions. [AG-UI](../../tests/compatibility/compare_ag_ui.py) checks capabilities and event ordering with and without streaming. See [port status](status.md) for coverage limits.
+The [baseline check](../../tests/compatibility/compare.py) covers events, tool calls and recovery from Python history. [Event checks](../../tests/compatibility/compare_events.py) cover cancellation, model failures, tool errors and delegation. [MCP](../../tests/compatibility/compare_mcp.py) exercises stdio in both directions. [AG-UI](../../tests/compatibility/compare_ag_ui.py) checks capabilities and event ordering with and without streaming. See [port status](status.md) for coverage limits.

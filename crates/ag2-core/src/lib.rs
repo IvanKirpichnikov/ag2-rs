@@ -1,6 +1,8 @@
 //! Typed model, execution and persistence contracts for AG2.
 #![forbid(unsafe_code)]
 mod event;
+mod observation;
+pub use observation::*;
 mod input;
 mod model;
 mod storage;

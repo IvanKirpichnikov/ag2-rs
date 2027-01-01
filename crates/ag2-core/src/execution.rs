@@ -35,6 +35,46 @@ impl<D: Output> Turn<'_, D> {
             _=cancel.cancelled()=>return Err(Error::Cancelled),
             guard=self.session.gate.lock()=>guard,
         };
+        let task = if let Some(capability) = &self.config.capability {
+            let id = new_id();
+            let start = TaskInfo::for_run(&self.config.name, &id).started(capability);
+            tokio::select! {
+                biased;
+                _=cancel.cancelled()=>return Err(Error::Cancelled),
+                sent=self.bus.publish(self.id(), start.into())=>sent?,
+            }
+            Some(id)
+        } else {
+            None
+        };
+        let result = self
+            .execute_scoped::<O>(start, budget, cancel.clone())
+            .await;
+        if let Some(id) = task {
+            let task = TaskInfo::for_run(&self.config.name, &id);
+            let terminal = match &result {
+                Ok(reply) => task.completed(self.session.stream_id, &reply.body, reply.usage),
+                Err(error) => task.ended(error),
+            };
+            // Try to deliver cancellation, but never block cleanup on a full queue.
+            let published = tokio::select! {
+                biased;
+                sent=self.bus.publish(self.id(),terminal.into()) => sent,
+                _=cancel.cancelled()=>Err(Error::Cancelled),
+            };
+            if result.is_ok() {
+                published?;
+            }
+        }
+        result
+    }
+
+    async fn execute_scoped<O: Output>(
+        &self,
+        start: Start,
+        budget: Budget,
+        cancel: CancellationToken,
+    ) -> Result<AgentReply<O, D>, Error> {
         let request = self.session.scope.child(DefaultScope::Request)?;
         if let Some(owner) = self.owner {
             if !matches!(self.config.inheritance, Inheritance::SharedSession) {
@@ -389,6 +429,7 @@ impl<D: Output> Turn<'_, D> {
         if let Event::ToolResult(record) = &mut event {
             record["__event__"] = "ag2.events.tool_events.ToolErrorEvent".into();
             record["error"] = serde_json::json!({"__exception__":"RuntimeError","message":visible});
+            record["ag2_rs_public_error"] = visible.into();
         }
         Ok((event, Some(error)))
     }

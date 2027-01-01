@@ -1,0 +1,189 @@
+//! AG2 audit records are data, never instructions to the local model or tools.
+use crate::{Error, Event, Usage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// Common task identity and lossless provider- or phase-specific fields.
+/// `fields.get("result")` distinguishes a missing result from JSON null.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskInfo {
+    pub task_id: String,
+    pub agent_name: String,
+    pub objective: String,
+    #[serde(flatten)]
+    pub fields: Map<String, Value>,
+}
+
+impl std::fmt::Debug for TaskInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskInfo")
+            .field("task_id", &self.task_id)
+            .field("agent_name", &self.agent_name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A routed record. The original envelope is retained without dispatching
+/// its contents or attempting to resolve Python class names.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Delegation {
+    pub task_id: String,
+    pub path: Vec<String>,
+    pub agent_name: String,
+    pub inner: Value,
+    #[serde(flatten)]
+    pub fields: Map<String, Value>,
+}
+impl Delegation {
+    pub fn source_event(&self) -> Result<Event, Error> {
+        Ok(Event::deserialize(&self.inner)?)
+    }
+}
+impl std::fmt::Debug for Delegation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Delegation")
+            .field("task_id", &self.task_id)
+            .field("path", &self.path)
+            .field("agent_name", &self.agent_name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Lifecycle notifications for history, knowledge and logging.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaintenanceInfo {
+    pub agent: String,
+    #[serde(flatten)]
+    pub fields: Map<String, Value>,
+}
+impl std::fmt::Debug for MaintenanceInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MaintenanceInfo")
+            .field("agent", &self.agent)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Model-run, maintenance and delegation observations in AG2 1.4.5.
+/// Archive fields may contain private Python exception messages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "__event__")]
+pub enum Observation {
+    #[serde(rename = "ag2.events.lifecycle.ObserverStarted")]
+    ObserverStarted {
+        name: String,
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    },
+    #[serde(rename = "ag2.events.lifecycle.ObserverCompleted")]
+    ObserverCompleted {
+        name: String,
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    },
+    #[serde(rename = "ag2.events.lifecycle.CompactionStarted")]
+    CompactionStarted(MaintenanceInfo),
+    #[serde(rename = "ag2.events.lifecycle.CompactionCompleted")]
+    CompactionCompleted(MaintenanceInfo),
+    #[serde(rename = "ag2.events.lifecycle.CompactionFailed")]
+    CompactionFailed(MaintenanceInfo),
+    #[serde(rename = "ag2.events.lifecycle.AggregationStarted")]
+    AggregationStarted(MaintenanceInfo),
+    #[serde(rename = "ag2.events.lifecycle.AggregationCompleted")]
+    AggregationCompleted(MaintenanceInfo),
+    #[serde(rename = "ag2.events.lifecycle.AggregationFailed")]
+    AggregationFailed(MaintenanceInfo),
+    #[serde(rename = "ag2.events.lifecycle.AggregationCheckpoint")]
+    AggregationCheckpoint {
+        pending_call_ids: Vec<String>,
+        work_events_before: u64,
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    },
+    #[serde(rename = "ag2.events.lifecycle.EventLogFailed")]
+    EventLogFailed(MaintenanceInfo),
+    #[serde(rename = "ag2.events.task_events.TaskStarted")]
+    TaskStarted(TaskInfo),
+    #[serde(rename = "ag2.events.task_events.TaskProgress")]
+    TaskProgress(TaskInfo),
+    #[serde(rename = "ag2.events.task_events.TaskCompleted")]
+    TaskCompleted(TaskInfo),
+    #[serde(rename = "ag2.events.task_events.TaskFailed")]
+    TaskFailed(TaskInfo),
+    #[serde(rename = "ag2.events.task_events.TaskExpired")]
+    TaskExpired(TaskInfo),
+    #[serde(rename = "ag2.events.task_events.TaskCancelled")]
+    TaskCancelled(TaskInfo),
+    #[serde(rename = "ag2.events.delegation.ChildEvent")]
+    Child(Delegation),
+    #[serde(rename = "ag2.events.delegation.TransientChildEvent")]
+    TransientChild(Delegation),
+    #[serde(rename = "ag2.events.delegation.DownEvent")]
+    Down(Delegation),
+    #[serde(rename = "ag2.events.delegation.TransientDownEvent")]
+    TransientDown(Delegation),
+    #[serde(rename = "ag2.events.delegation.DeliveryFailed")]
+    DeliveryFailed {
+        reason: String,
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    },
+}
+
+impl From<Observation> for Event {
+    fn from(value: Observation) -> Self {
+        Self::Observation(Box::new(value))
+    }
+}
+
+impl TaskInfo {
+    pub(crate) fn for_run(agent_name: &str, task_id: &str) -> Self {
+        let mut fields = Map::new();
+        fields.insert("created_at".into(), json!(crate::event::now()));
+        fields.insert("path".into(), json!([]));
+        Self {
+            task_id: task_id.into(),
+            agent_name: agent_name.into(),
+            objective: agent_name.into(),
+            fields,
+        }
+    }
+    pub(crate) fn started(mut self, capability: &str) -> Observation {
+        self.fields.insert(
+            "spec".into(),
+            json!({
+                "__dataclass__":"ag2.task.TaskSpec","data":{
+                    "title":self.objective,"description":"","payload":{},"capability":capability
+                }
+            }),
+        );
+        self.fields
+            .insert("parent_tool_call_id".into(), Value::Null);
+        self.fields.insert("expires_at".into(), Value::Null);
+        Observation::TaskStarted(self)
+    }
+    pub(crate) fn completed(mut self, stream: uuid::Uuid, body: &str, usage: Usage) -> Observation {
+        self.fields.insert("result".into(), json!(body));
+        self.fields
+            .insert("task_stream".into(), json!({"__uuid__":stream}));
+        self.fields
+            .insert("usage".into(), crate::event::usage_record(usage));
+        Observation::TaskCompleted(self)
+    }
+    pub(crate) fn ended(mut self, error: &Error) -> Observation {
+        if matches!(error, Error::Cancelled) {
+            self.fields.insert("reason".into(), json!("cancelled"));
+            return Observation::TaskCancelled(self);
+        }
+        let message = match error {
+            Error::Provider(_) => "Model request failed",
+            Error::Limit(_) => "Run limit reached",
+            _ => "Agent run failed",
+        };
+        self.fields.insert(
+            "error".into(),
+            json!({"__exception__":"RuntimeError","message":message}),
+        );
+        Observation::TaskFailed(self)
+    }
+}

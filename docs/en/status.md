@@ -2,7 +2,7 @@
 
 [Guide](guide.md) · [Roadmap and issues](roadmap.md) · [Русский](../ru/status.md) · [Upstream](https://github.com/ag2ai/ag2/tree/v1.4.5)
 
-Version `0.1.0` covers the first three stages of the roadmap. The workspace contains 24 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential checks require Python.
+Development of version `0.1.0` follows the [port roadmap](roadmap.md). The workspace contains 24 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential checks require Python.
 
 | Area | Available | Coverage boundary |
 | --- | --- | --- |
@@ -13,7 +13,8 @@ Version `0.1.0` covers the first three stages of the roadmap. The workspace cont
 | Collaboration | Subagents, local `Hub`, four protocols, logging and replay | `Hub` agent registration accepts text output. A server for remote participants is pending |
 | AG-UI | Axum router, typed events, media, client tools and approval interrupts | Thread history comes from the client. Outstanding approvals are local to the adapter |
 | MCP | Client and `ask` server, stdio, Streamable HTTP, filters, approvals and conversations | Elicitation, client sampling and MCP Apps are pending |
-| Compatibility | Requests, responses, tool calls and results | 15 events compared with Python including media and final tool replies. Timestamps and missing usage counts are normalized |
+| Compatibility | Requests, responses, tool calls and results | The baseline compares 15 events with Python including media and final tool replies. Timestamps and missing usage counts are normalized |
+| Run events | Task start, completion, failure, cancellation, delegation and tool errors | Checks cover archival fidelity and decoding Rust events in Python. Use `capability` to opt in to publication. [Field mapping](guide.md#run-and-delegation-events) |
 
 Unrecognized events are preserved as `Event::Unknown`. Execution stops at unsupported events. `PendingApproval` and additional provider metadata use Rust extensions. Try a copy of your own history before migrating it.
 

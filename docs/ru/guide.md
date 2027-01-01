@@ -165,6 +165,21 @@ let agent = agent.tools(tools.clone());
 
 Для общения равноправных агентов включите `network`. [Пример команды](../../crates/ag2/examples/team.rs) регистрирует агентов в `Hub`, открывает `Discussion` и выполняет три хода. Также доступны `Consulting`, `ConversationProtocol`, `Workflow` и собственные реализации `ChannelProtocol`. Журнал `FileWal` позволяет восстановить состояние канала. Код обработчиков нужно зарегистрировать заново.
 
+## События запуска и делегирования
+
+Включите `.capability("research")` и подпишитесь на `AgentRun` перед запуском. Получатель увидит `Event::Observation` с `TaskStarted`, затем события диалога и итог. Для обычных вызовов без `capability` состав потока прежний. Rust публикует эти наблюдения в шине. Для долговременного аудита сохраните их отдельно. История диалога и запрос к модели их не включают.
+
+| События AG2 | Что сохраняется при чтении | Поведение в Rust |
+| --- | --- | --- |
+| `TaskStarted`, `TaskProgress` | `task_id`, `agent_name`, `objective`, `spec`, `path`, срок действия и содержимое прогресса | При запуске в `objective` попадает имя агента. Текст запроса остаётся в диалоге |
+| `TaskCompleted` | `result`, `usage`, UUID потока и расширения | Для произвольного строкового идентификатора диалога создаётся UUID сессии. В собственных событиях Rust использует счётчики запуска |
+| `TaskFailed`, `TaskCancelled`, `TaskExpired` | Данные исключения или причина отмены, если они присутствуют | Собственная ошибка провайдера остаётся у вызывающего кода. Наблюдатели видят общее сообщение. При отмене заполненная очередь не задерживает освобождение ресурсов |
+| Наблюдатели, сжатие, агрегация и `EventLogFailed` | Имя, стратегия, счётчики, контрольные точки, сведения об ошибках и дополнительные поля | Наблюдения доступны для аудита. Чтение записи не запускает повторную обработку |
+| `ChildEvent`, `DownEvent`, их временные варианты, `DeliveryFailed` | Исходное вложенное событие, маршрут, направление, сведения об источнике или причина сбоя | `Delegation::source_event` даёт доступ к содержимому. Вложенное действие не исполняется |
+| `ToolErrorEvent`, `ToolNotFoundEvent` | Связь с вызовом, данные исключения и исходного результата | `tool_failure()` различает виды ошибок. В модель и интерфейс попадает только общее сообщение или текст, явно разрешённый через `ToolErrors::Public` |
+
+При повторной записи наблюдений сохраняются `created_at`, дополнительные поля и различие между отсутствующим значением, `null` и пустой строкой. Для обычного `TextDelta` время создаётся заново. Расширенные фрагменты `TextChunk` хранят исходный объект. В Python класс исключения при декодировании нормализуется в `Exception`. Архивы Python могут содержать трассировку с секретами. Не публикуйте исходный JSON.
+
 ## Проверка
 
 [GitHub Actions](../../.github/workflows/ci.yml) проверяет изменения в `master` и запросах на слияние. Базовые тесты используют локальные HTTP-серверы и обходятся без ключей моделей. [Проверка флагов](../../ci/check-features.sh) собирает минимальный `ag2`, каждый пакет провайдера отдельно и `full`. Запускайте команды из корня репозитория. Эти настройки оставляют Cargo одно задание и выполняют тесты последовательно.
@@ -191,15 +206,16 @@ taskset -c 0 nice -n 19 ionice -c 3 env RUST_TEST_THREADS=1 TOKIO_WORKER_THREADS
 AG2_TEST_REDIS_URL=redis://127.0.0.1:6379/15 RUST_TEST_THREADS=1 cargo test -j 1 --locked -p ag2-redis --test redis -- --ignored
 ```
 
-Для сравнения с Python AG2 1.4.5 установите [зафиксированные зависимости](../../tests/compatibility/requirements.txt) в отдельное окружение Python 3.13. Все три сценария работают без внешних моделей.
+Для сравнения с Python AG2 1.4.5 установите [зафиксированные зависимости](../../tests/compatibility/requirements.txt) в отдельное окружение Python 3.13. Все сценарии работают без внешних моделей.
 
 ```sh
 python3.13 -m venv target/compat-env
 target/compat-env/bin/python -m pip install -r tests/compatibility/requirements.txt
 export CARGO_BUILD_JOBS=1
 target/compat-env/bin/python tests/compatibility/compare.py
+target/compat-env/bin/python tests/compatibility/compare_events.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```
 
-[Основная проверка](../../tests/compatibility/compare.py) сопоставляет события, вызовы инструментов и продолжение из истории Python. [MCP](../../tests/compatibility/compare_mcp.py) проверяет обмен по stdio в обоих направлениях. [AG-UI](../../tests/compatibility/compare_ag_ui.py) сравнивает возможности и порядок событий с потоковой выдачей и без неё. Границы проверки указаны в [статусе переноса](status.md).
+[Основная проверка](../../tests/compatibility/compare.py) сопоставляет события, вызовы инструментов и продолжение из истории Python. [Проверка событий](../../tests/compatibility/compare_events.py) охватывает отмену, сбой модели, ошибки инструментов и делегирование. [MCP](../../tests/compatibility/compare_mcp.py) проверяет обмен по stdio в обоих направлениях. [AG-UI](../../tests/compatibility/compare_ag_ui.py) сравнивает возможности и порядок событий с потоковой выдачей и без неё. Границы проверки указаны в [статусе переноса](status.md).

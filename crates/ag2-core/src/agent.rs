@@ -81,6 +81,7 @@ type Bound = Arc<dyn Fn(&ModelRequest) -> Option<u64> + Send + Sync>;
 pub(crate) struct Config {
     pub name: String,
     pub prompt: String,
+    pub capability: Option<String>,
     pub model: ModelService,
     pub bound: Bound,
     pub tools: BTreeMap<String, RegisteredTool>,
@@ -117,6 +118,7 @@ impl Config {
 }
 pub(crate) struct Session {
     pub id: String,
+    pub stream_id: uuid::Uuid,
     pub scope: Arc<Scope>,
     pub gate: AsyncMutex<()>,
 }
@@ -144,6 +146,7 @@ impl<P: Provider> Agent<String, P> {
         let config = Config {
             name: name.into(),
             prompt: String::new(),
+            capability: None,
             model: BoxCloneSyncService::new(service_fn(move |call: ModelCall| {
                 let client = client.clone();
                 async move { client.complete(call.request, call.stream).await }
@@ -180,6 +183,12 @@ impl<O: Output, P: Provider> Agent<O, P> {
     }
     pub fn provider(&self) -> &P {
         &self.provider
+    }
+    /// Publish task start and terminal observations on the event bus for
+    /// driven runs. As in AG2, only the agent name is used as the objective.
+    pub fn capability(mut self, capability: impl Into<String>) -> Self {
+        self.config_mut().capability = Some(capability.into());
+        self
     }
     pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
         self.config_mut().prompt = prompt.into();
@@ -318,6 +327,7 @@ impl<O: Output, P: Provider> Agent<O, P> {
             session
         } else {
             let session = Arc::new(Session {
+                stream_id: uuid::Uuid::parse_str(&id).unwrap_or_else(|_| uuid::Uuid::new_v4()),
                 id: id.clone(),
                 scope: self.config.app.child(DefaultScope::Session)?,
                 gate: Default::default(),
@@ -387,10 +397,12 @@ impl<O: Output, P: Provider> Agent<O, P> {
                         Inheritance::SharedSession => parent.session,
                         _ => config.app.child(DefaultScope::Session)?,
                     };
+                    let stream_id = uuid::Uuid::new_v4();
                     let conversation = Conversation::<O> {
                         config: Arc::new(config),
                         session: Arc::new(Session {
-                            id: new_id(),
+                            id: stream_id.simple().to_string(),
+                            stream_id,
                             scope,
                             gate: Default::default(),
                         }),

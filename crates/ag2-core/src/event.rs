@@ -1,18 +1,39 @@
 //! AG2 1.4.5 JSON event envelopes. Unknown fields and tags survive a round trip.
 use crate::{
-    BinaryInput, BinaryType, Error, Input, Message, ModelResponse, Part, Prompt, Role, ToolCall,
-    ToolResult, Usage,
+    BinaryInput, BinaryType, Error, Input, Message, ModelResponse, Observation, Part, Prompt, Role,
+    ToolCall, ToolResult, Usage,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
+}
+
+pub(crate) fn usage_record(usage: Usage) -> Value {
+    json!({"__dataclass__":"ag2.events.types.Usage","data":{
+        "prompt_tokens":usage.input_tokens, "completion_tokens":usage.output_tokens, "total_tokens":usage.total(),
+        "cache_read_input_tokens":null, "cache_creation_input_tokens":null,
+        "cache_creation_extended_input_tokens":null, "thinking_tokens":null}})
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolFailureKind {
+    Execution,
+    NotFound,
+}
+
+fn failure_kind(record: &Value) -> Option<ToolFailureKind> {
+    match record["__event__"].as_str()? {
+        "ag2.events.tool_events.ToolErrorEvent" => Some(ToolFailureKind::Execution),
+        "ag2.events.tool_events.ToolNotFoundEvent" => Some(ToolFailureKind::NotFound),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -25,7 +46,13 @@ pub enum Event {
     ToolResult(Value),
     ToolResults(Value),
     TextDelta(String),
-    PendingApproval { id: String, calls: Vec<ToolCall> },
+    /// A Python text chunk with additional fields that must survive storage.
+    TextChunk(Value),
+    Observation(Box<Observation>),
+    PendingApproval {
+        id: String,
+        calls: Vec<ToolCall>,
+    },
     Unknown(Value),
 }
 impl TryFrom<Value> for Event {
@@ -37,17 +64,42 @@ impl TryFrom<Value> for Event {
             "ag2.events.types.ModelResponse" => Self::ModelResponse(v),
             "ag2.events.tool_events.ToolCallsEvent" => Self::ToolCalls(v),
             "ag2.events.tool_events.ToolCallEvent" => Self::ToolCall(v),
-            "ag2.events.tool_events.ToolResultEvent" | "ag2.events.tool_events.ToolErrorEvent" => {
-                Self::ToolResult(v)
-            }
+            "ag2.events.tool_events.ToolResultEvent"
+            | "ag2.events.tool_events.ToolErrorEvent"
+            | "ag2.events.tool_events.ToolNotFoundEvent" => Self::ToolResult(v),
             "ag2.events.tool_events.ToolResultsEvent" => Self::ToolResults(v),
             "ag2.events.types.ModelMessageChunk" => {
-                Self::TextDelta(v["content"].as_str().ok_or("expected string delta")?.into())
+                let content = v["content"].as_str().ok_or("expected string delta")?;
+                if v.as_object().is_some_and(|obj| {
+                    obj.keys()
+                        .any(|k| !matches!(k.as_str(), "__event__" | "content" | "created_at"))
+                }) {
+                    Self::TextChunk(v)
+                } else {
+                    Self::TextDelta(content.into())
+                }
             }
-            "ag2_rs.PendingApproval" => Self::PendingApproval {
-                id: v["id"].as_str().ok_or("missing approval id")?.into(),
-                calls: serde_json::from_value(v["calls"].clone()).map_err(|e| e.to_string())?,
-            },
+            "ag2_rs.PendingApproval" if v.as_object().is_some_and(|o| o.len() == 3) => {
+                let calls: Vec<ToolCall> =
+                    serde_json::from_value(v["calls"].clone()).map_err(|e| e.to_string())?;
+                if json!(calls) != v["calls"] {
+                    // A future approval format must never authorize a reduced set of arguments.
+                    return Ok(Self::Unknown(v));
+                }
+                Self::PendingApproval {
+                    id: v["id"].as_str().ok_or("missing approval id")?.into(),
+                    calls,
+                }
+            }
+            _ if kind.starts_with("ag2.events.lifecycle.")
+                || kind.starts_with("ag2.events.task_events.")
+                || kind.starts_with("ag2.events.delegation.") =>
+            {
+                match Observation::deserialize(&v) {
+                    Ok(observation) => observation.into(),
+                    Err(_) => Self::Unknown(v),
+                }
+            }
             _ => Self::Unknown(v),
         })
     }
@@ -61,7 +113,9 @@ impl From<Event> for Value {
             | Event::ToolCall(v)
             | Event::ToolResult(v)
             | Event::ToolResults(v)
+            | Event::TextChunk(v)
             | Event::Unknown(v) => v,
+            Event::Observation(observation) => json!(observation),
             Event::TextDelta(text) => {
                 json!({"__event__":"ag2.events.types.ModelMessageChunk","content":text,"created_at":now()})
             }
@@ -85,10 +139,18 @@ impl Event {
     pub fn inputs(&self) -> Result<Vec<Input>, Error> {
         match self {
             Self::ModelRequest(v) => inputs(v),
-            Self::ToolResult(v) => inputs(&v["result"]["data"]),
+            Self::ToolResult(v) => Ok(tool_result(v)?.parts),
             _ => Ok(Vec::new()),
         }
     }
+    pub fn tool_failure(&self) -> Option<ToolFailureKind> {
+        if let Self::ToolResult(v) = self {
+            failure_kind(v)
+        } else {
+            None
+        }
+    }
+
     pub fn response(r: &ModelResponse) -> Self {
         let calls:Vec<_>=r.tool_calls.iter().map(|c|json!({
             "__event__":"ag2.events.tool_events.ToolCallEvent", "id":c.id, "name":c.name,"arguments":c.arguments.to_string(),
@@ -100,9 +162,7 @@ impl Event {
         };
         let mut v = json!({"__event__":"ag2.events.types.ModelResponse","created_at":now(),"message":message,
             "tool_calls":{"__event__":"ag2.events.tool_events.ToolCallsEvent","created_at":now(),"calls":calls},
-            "usage":{"__dataclass__":"ag2.events.types.Usage","data":{"prompt_tokens":r.usage.input_tokens,
-            "completion_tokens":r.usage.output_tokens,"total_tokens":r.usage.total(),"cache_read_input_tokens":null,
-            "cache_creation_input_tokens":null,"cache_creation_extended_input_tokens":null,"thinking_tokens":null}},
+            "usage":usage_record(r.usage),
             "response_force":false,"files":[],"model":null,"provider":null,"finish_reason":null,"response_id":null});
         if !r.metadata.is_null() {
             v["ag2_rs_metadata"] = r.metadata.clone();
@@ -210,7 +270,7 @@ impl Event {
                         if !output.metadata.is_empty() {
                             msg.metadata = Value::Object(output.metadata);
                         }
-                        if r["__event__"] == "ag2.events.tool_events.ToolErrorEvent" {
+                        if failure_kind(r).is_some() {
                             msg.metadata["is_error"] = Value::Bool(true);
                         }
                         messages.push(msg);
@@ -312,6 +372,18 @@ fn inputs(value: &Value) -> Result<Vec<Input>, Error> {
         .collect()
 }
 fn tool_result(value: &Value) -> Result<ToolResult, Error> {
+    // Python stores the traceback in result.parts as well as error.message.
+    // Keep the private archive intact, but only expose an explicitly rendered
+    // public message to the model, UI, and other tool consumers.
+    if failure_kind(value).is_some() {
+        let public = value["ag2_rs_public_error"]
+            .as_str()
+            .unwrap_or("Tool execution failed");
+        return Ok(ToolResult::new(public));
+    }
+    if value["__event__"] != "ag2.events.tool_events.ToolResultEvent" {
+        return Err(Error::UnsupportedEvent(value["__event__"].to_string()));
+    }
     let data = &value["result"]["data"];
     Ok(ToolResult {
         parts: inputs(data)?,
