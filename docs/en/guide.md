@@ -47,6 +47,30 @@ reply.conversation.close().await;
 
 `run.subscribe` receives events for one run and ends after the queue drains. `conversation.subscribe` stays active across turns. `DropNewest` counts skipped events in `missed()`. `Error` reports delivery failures. Dropping `AgentRun` requests cancellation. Use `cancel().await` to wait for cleanup or `detach()` to obtain a background task handle.
 
+## MCP
+
+The `mcp` feature enables `ag2-mcp`, built on the [official SDK](https://github.com/modelcontextprotocol/rust-sdk). The [example](../../crates/ag2/examples/mcp.rs) launches another agent as a child process and calls it over stdio. Run `cargo run -j 1 -p ag2 --features mcp --example mcp -- --serve` to start just the server. Reserve stdout for protocol messages.
+
+To connect an existing agent to a trusted HTTP endpoint in async code, load its tools once.
+
+```rust
+use ag2::mcp::McpToolkit;
+
+let tools = McpToolkit::http("http://127.0.0.1:8000/mcp")
+    .allowed_tools(["lookup", "search"])
+    .prefix("docs_")
+    .connect().await?;
+let agent = agent.tools(tools.clone());
+```
+
+`connect` loads the full catalog. `allowed_tools` and `blocked_tools` match original names. The model sees `docs_lookup` and the server receives `lookup`. Local definitions win over remote tools. The first server wins among remote tools. Call `approval_required()` before `connect` to gate the whole catalog. Use `tools.close().await` when done to disable every clone.
+
+The client opens a separate session for each invocation. For stdio, supply `McpToolkit::stdio` with a `tokio::process::Command` factory using fixed arguments and a restricted environment. By default the client sends `initialize`. Use `auto_discover()` to try `server/discover` first. Default limits are 30 seconds per operation, 1 MiB per message and 1000 catalog pages.
+
+`McpServer::new(agent)` exposes an `ask` tool with required `message` and optional `context`. In handshake mode a session shares conversation history. In modern mode, pass the previous result's `_meta["ai.ag2/conversation"]` as `conversation` to continue. The server stores up to 1024 conversations in memory. Configure `conversations` for capacity and idle expiry or `stateless()` for independent calls without handles.
+
+`http_service` returns a Tower service for mounting on `/mcp`. Authenticate users before routing requests. Use separate servers for distinct trust domains. Possession of a conversation handle grants access to its history. Requests with an `Origin` header require an explicitly allowed origin. The SDK is available through `ag2::mcp::rmcp`.
+
 ## Tools and Froodi
 
 `#[tool]` derives a schema from named function arguments and a description from doc comments. For a manual implementation, define `Tool` with associated types `Input`, `Output` and `Error`. Synchronous functions run on the Tokio thread. Move blocking I/O or heavy computation into `spawn_blocking`.
@@ -98,3 +122,4 @@ CARGO_BUILD_JOBS=1 python3 tests/compatibility/compare.py
 ```
 
 The [Python comparison](../../tests/compatibility/compare.py) checks a tool call, dialogue isolation, serialization and resuming from Python events. See [port status](status.md) for coverage limits.
+To check both directions of MCP integration, install `ag2[mcp]==1.4.5` and run `CARGO_BUILD_JOBS=1 python3 tests/compatibility/compare_mcp.py`. The script exercises real stdio connections to both Python and Rust subprocesses.

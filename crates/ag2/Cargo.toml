@@ -10,6 +10,7 @@ license.workspace = true
 default = []
 testing = ["dep:ag2-testing"]
 network = ["dep:ag2-network"]
+mcp = ["dep:ag2-mcp"]
 tools = ["dep:ag2-tools"]
 knowledge = ["dep:ag2-knowledge"]
 middleware = ["dep:ag2-middleware"]
@@ -19,7 +20,7 @@ gemini = ["dep:ag2-gemini"]
 ollama = ["dep:ag2-ollama"]
 fs = ["dep:ag2-fs"]
 redis = ["dep:ag2-redis"]
-full = ["testing","network","tools","knowledge","middleware","openai","anthropic","gemini","ollama","fs","redis"]
+full = ["testing","network","mcp","tools","knowledge","middleware","openai","anthropic","gemini","ollama","fs","redis"]
 
 [dependencies]
 ag2-core.workspace = true
@@ -29,6 +30,7 @@ serde.workspace = true
 schemars.workspace = true
 ag2-testing = { workspace = true, optional = true }
 ag2-network = { workspace = true, optional = true }
+ag2-mcp = { workspace = true, optional = true }
 ag2-tools = { workspace = true, optional = true }
 ag2-knowledge = { workspace = true, optional = true }
 ag2-middleware = { workspace = true, optional = true }
@@ -48,3 +50,7 @@ serde_json.workspace = true
 [[example]]
 name = "team"
 required-features = ["network"]
+
+[[example]]
+name = "mcp"
+required-features = ["mcp"]

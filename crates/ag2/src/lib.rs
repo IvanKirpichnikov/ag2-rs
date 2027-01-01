@@ -31,6 +31,8 @@ pub mod __private {
 }
 #[cfg(feature = "knowledge")]
 pub use ag2_knowledge as knowledge;
+#[cfg(feature = "mcp")]
+pub use ag2_mcp as mcp;
 #[cfg(feature = "middleware")]
 pub use ag2_middleware as middleware;
 #[cfg(feature = "network")]

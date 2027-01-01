@@ -174,10 +174,7 @@ impl<O: Output, P: Provider> Agent<O, P> {
         }
     }
     pub fn tool(mut self, tool: impl Into<RegisteredTool>) -> Self {
-        let tool = tool.into();
-        self.config_mut()
-            .tools
-            .insert(tool.schema.name.clone(), tool);
+        tool.into().register(&mut self.config_mut().tools);
         self
     }
     pub fn tools(self, tools: impl IntoIterator<Item = RegisteredTool>) -> Self {
@@ -252,6 +249,13 @@ impl<O: Output, P: Provider> Agent<O, P> {
     }
     pub fn conversation(&self) -> Result<Conversation<O>, Error> {
         self.conversation_with_id(new_id())
+    }
+    /// Create a conversation with a private in-memory history. Its transcript
+    /// is released with the last handle, including on an adapter's LRU eviction.
+    pub fn temporary_conversation(&self) -> Result<Conversation<O>, Error> {
+        self.clone()
+            .history(Arc::new(MemoryHistory::default()))
+            .conversation()
     }
     pub fn conversation_with_id(&self, id: impl Into<String>) -> Result<Conversation<O>, Error> {
         let id = id.into();
@@ -501,16 +505,22 @@ pub struct AgentRun<O = String, D = O> {
     detached: bool,
 }
 impl<O: Output, D: Output> AgentRun<O, D> {
-    pub async fn subscribe(
+    /// Subscribe before starting the run. The future owns only the queue
+    /// address, so it remains Send inside a multithreaded request handler.
+    pub fn subscribe(
         &self,
         capacity: usize,
         policy: OverflowPolicy,
-    ) -> Result<Subscription, Error> {
-        self.events
-            .upgrade()
-            .ok_or(Error::Closed)?
-            .subscribe(self.conversation.id(), capacity, policy)
-            .await
+    ) -> impl Future<Output = Result<Subscription, Error>> + Send + 'static {
+        let events = self.events.clone();
+        let id = self.conversation.id().to_owned();
+        async move {
+            events
+                .upgrade()
+                .ok_or(Error::Closed)?
+                .subscribe(&id, capacity, policy)
+                .await
+        }
     }
     pub fn start(&mut self) {
         if let Some(future) = self.future.take() {

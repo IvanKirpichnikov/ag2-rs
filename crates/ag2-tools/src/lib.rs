@@ -11,10 +11,9 @@ impl Toolkit {
     pub fn new() -> Self {
         Self::default()
     }
-    /// Later tools take precedence within a local toolkit.
+    /// Local tools take precedence over discovered tools, regardless of order.
     pub fn tool(mut self, tool: impl Into<RegisteredTool>) -> Self {
-        let tool = tool.into();
-        self.0.insert(tool.schema.name.clone(), tool);
+        tool.into().register(&mut self.0);
         self
     }
     pub fn select(mut self, names: &[&str]) -> Self {

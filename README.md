@@ -11,6 +11,7 @@ From the repository root, run an agent with a deterministic model. No credential
 ```sh
 cargo run -p ag2 --example agent
 cargo run -p ag2 --features network --example team
+cargo run -j 1 -p ag2 --features mcp --example mcp
 ```
 
 For an application in another repository, use the Git dependency until the crates are published.
@@ -53,6 +54,7 @@ The default package exposes the core, Froodi, Tower and the tool macro. Enable i
 | --- | --- |
 | `openai`, `anthropic`, `gemini`, `ollama` | HTTP clients, including both OpenAI Responses and Chat Completions |
 | `testing` | Scripted models and recorded requests |
+| `mcp` | [MCP client and server over stdio and Streamable HTTP](docs/en/guide.md#mcp) |
 | `network` | Typed channels, workflows, a local hub and replay |
 | `fs`, `redis` | Persistent history and knowledge storage, Redis Pub/Sub |
 | `knowledge`, `tools` | Segmented JSONL event logs, tool sets and scoped knowledge access |

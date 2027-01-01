@@ -6,11 +6,12 @@
 
 ## Локальный запуск
 
-Из корня репозитория запустите агента с заранее заданными ответами модели. Оба примера работают без ключей и загрузки моделей.
+Из корня репозитория запустите агента с заранее заданными ответами модели. Примеры работают без ключей и загрузки моделей.
 
 ```sh
 cargo run -p ag2 --example agent
 cargo run -p ag2 --features network --example team
+cargo run -j 1 -p ag2 --features mcp --example mcp
 ```
 
 Пока пакеты не опубликованы, в стороннем проекте используйте зависимость из Git.
@@ -53,6 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- |
 | `openai`, `anthropic`, `gemini`, `ollama` | HTTP-клиенты, включая OpenAI Responses и Chat Completions |
 | `testing` | Сценарии ответов модели и запись запросов |
+| `mcp` | [Клиент и сервер MCP по stdio и Streamable HTTP](docs/ru/guide.md#mcp) |
 | `network` | Типизированные каналы, маршруты, локальный узел и воспроизведение событий |
 | `fs`, `redis` | Хранение истории и знаний, рассылка событий через Redis Pub/Sub |
 | `knowledge`, `tools` | Журналы событий JSONL, наборы инструментов и доступ к хранилищу знаний |

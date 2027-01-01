@@ -4,7 +4,7 @@ use froodi::async_impl::Container;
 use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tower::{service_fn, util::BoxCloneSyncService};
 
 /// A dependency scope is private to one invocation. Models never receive this object.
@@ -74,6 +74,7 @@ pub struct RegisteredTool {
     pub(crate) service: ToolService,
     pub(crate) idempotent: bool,
     pub(crate) approval: bool,
+    discovered: bool,
 }
 impl RegisteredTool {
     pub fn new<T: Tool>(tool: T) -> Self {
@@ -116,6 +117,21 @@ impl RegisteredTool {
             service: BoxCloneSyncService::new(service),
             idempotent: false,
             approval: false,
+            discovered: false,
+        }
+    }
+    /// Mark a tool discovered from an external catalog. A local definition
+    /// always takes precedence and the first catalog wins among remote tools.
+    pub fn discovered(mut self) -> Self {
+        self.discovered = true;
+        self
+    }
+    pub fn register(self, tools: &mut BTreeMap<String, Self>) {
+        let name = self.schema.name.clone();
+        if self.discovered {
+            tools.entry(name).or_insert(self);
+        } else {
+            tools.insert(name, self);
         }
     }
     pub fn idempotent(mut self) -> Self {
