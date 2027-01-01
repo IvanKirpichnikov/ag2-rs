@@ -220,17 +220,14 @@ impl Event {
             Self::ToolCalls(v) => v,
             _ => return Ok(vec![]),
         };
+        if v["__event__"] != "ag2.events.tool_events.ToolCallsEvent" {
+            return Err(Error::Config("missing tool call batch".into()));
+        }
         v["calls"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .map(|c| {
-                Ok(ToolCall {
-                    id: field(c, "id")?.into(),
-                    name: field(c, "name")?.into(),
-                    arguments: serde_json::from_str(field(c, "arguments")?)?,
-                })
-            })
+            .ok_or_else(|| Error::Config("missing tool calls".into()))?
+            .iter()
+            .map(parse_call)
             .collect()
     }
     pub fn usage(&self) -> Usage {
@@ -284,6 +281,16 @@ impl Event {
         }
         Ok(messages)
     }
+}
+pub(crate) fn parse_call(c: &Value) -> Result<ToolCall, Error> {
+    if c["__event__"] != "ag2.events.tool_events.ToolCallEvent" || !c["outer_call_id"].is_null() {
+        return Err(Error::Config("invalid or nested tool call".into()));
+    }
+    Ok(ToolCall {
+        id: field(c, "id")?.into(),
+        name: field(c, "name")?.into(),
+        arguments: serde_json::from_str(field(c, "arguments")?)?,
+    })
 }
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, Error> {
     v[key]
@@ -371,7 +378,7 @@ fn inputs(value: &Value) -> Result<Vec<Input>, Error> {
         .map(Input::from_event)
         .collect()
 }
-fn tool_result(value: &Value) -> Result<ToolResult, Error> {
+pub(crate) fn tool_result(value: &Value) -> Result<ToolResult, Error> {
     // Python stores the traceback in result.parts as well as error.message.
     // Keep the private archive intact, but only expose an explicitly rendered
     // public message to the model, UI, and other tool consumers.

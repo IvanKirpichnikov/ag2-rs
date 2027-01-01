@@ -1,0 +1,300 @@
+//! Validate an archived conversation before replacing history or invoking tools.
+use crate::{Error, Event, ToolCall, ToolResult};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+/// Next action at the last verified boundary of a transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReplayPoint {
+    /// A model request or a complete result batch can be delivered.
+    Model,
+    /// The batch contains a final answer. No model call is needed.
+    FinalTool,
+    /// Only calls without recorded outcomes need a decision.
+    Tools {
+        completed: Vec<String>,
+        pending: Vec<ToolCall>,
+    },
+    /// A Rust approval is bound to the conversation that recorded it.
+    PendingApproval { id: String, calls: Vec<ToolCall> },
+    /// The turn already has an assistant reply.
+    Finished,
+}
+
+/// A validated copy, independent of the source store. Inspecting never
+/// dispatches a tool, calls a model or consumes a pending approval.
+#[derive(Clone, Debug)]
+pub struct Replay {
+    events: Vec<Event>,
+    point: ReplayPoint,
+}
+
+impl Replay {
+    pub fn inspect(source: &[Event]) -> Result<Self, Error> {
+        Self::try_from(source.to_vec())
+    }
+    pub fn point(&self) -> &ReplayPoint {
+        &self.point
+    }
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+    pub fn into_events(self) -> Vec<Event> {
+        self.events
+    }
+    /// Reconcile external effects after checking their outcomes at the source.
+    /// No recorded result can be replaced. Supply a subset to leave the rest pending.
+    pub fn resolve(
+        &self,
+        outcomes: impl IntoIterator<Item = (String, ToolResult)>,
+    ) -> Result<Self, Error> {
+        let ReplayPoint::Tools { pending, .. } = &self.point else {
+            return Err(invalid("no unresolved tools"));
+        };
+        let mut events = self.events.clone();
+        let mut remaining: HashMap<_, _> = pending.iter().map(|c| (c.id.as_str(), c)).collect();
+        for (id, result) in outcomes {
+            let call = remaining
+                .remove(id.as_str())
+                .ok_or_else(|| invalid("unexpected or repeated result"))?;
+            events.push(Event::result(call, result));
+        }
+        Self::try_from(events)
+    }
+}
+
+fn invalid(reason: &str) -> Error {
+    Error::Config(format!("invalid history: {reason}"))
+}
+
+fn object_id<'a>(item: &'a Value, key: &str) -> Result<&'a str, Error> {
+    item[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid("missing call identifier"))
+}
+
+fn ensure_top_level(item: &Value) -> Result<(), Error> {
+    if !item["outer_call_id"].is_null() {
+        return Err(invalid("nested tool event outside its owner"));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Batch {
+    calls: Vec<ToolCall>,
+    positions: HashMap<String, usize>,
+    announced: HashSet<String>,
+    grouped: HashSet<String>,
+    results: HashMap<String, Value>,
+    listed: bool,
+}
+
+impl Batch {
+    fn new(response: &Event) -> Result<Self, Error> {
+        let calls = response.calls()?;
+        let mut positions = HashMap::new();
+        for (i, c) in calls.iter().enumerate() {
+            if c.id.is_empty()
+                || c.name.trim().is_empty()
+                || !c.arguments.is_object()
+                || positions.insert(c.id.clone(), i).is_some()
+            {
+                return Err(invalid("duplicate or malformed tool call"));
+            }
+        }
+        Ok(Self {
+            calls,
+            positions,
+            ..Self::default()
+        })
+    }
+    fn call(&self, id: &str) -> Result<&ToolCall, Error> {
+        let index = self
+            .positions
+            .get(id)
+            .ok_or_else(|| invalid("unmatched tool event"))?;
+        Ok(&self.calls[*index])
+    }
+    fn announce(&mut self, data: &Value) -> Result<(), Error> {
+        let id = object_id(data, "id")?;
+        if self.call(id)? != &crate::event::parse_call(data)?
+            || !self.announced.insert(id.to_owned())
+        {
+            return Err(invalid("changed or repeated tool announcement"));
+        }
+        Ok(())
+    }
+    /// A grouped result can repeat the corresponding journal entry once.
+    fn remember(&mut self, data: Value, grouped: bool) -> Result<bool, Error> {
+        ensure_top_level(&data)?;
+        let id = object_id(&data, "parent_id")?.to_owned();
+        let call = self.call(&id)?;
+        if !data["name"].is_null() && data["name"] != call.name {
+            return Err(invalid("result names a different tool"));
+        }
+        if data["result"]["__dataclass__"] != "ag2.events.tool_events.ToolResult"
+            || !data["result"]["data"]["parts"].is_array()
+            || data["result"]["data"]
+                .get("final")
+                .is_some_and(|v| !v.is_boolean())
+        {
+            return Err(invalid("malformed tool result"));
+        }
+        crate::event::tool_result(&data)?;
+        if grouped && !self.grouped.insert(id.clone()) {
+            return Err(invalid("repeated result in tool batch"));
+        }
+        if let Some(recorded) = self.results.get(&id) {
+            if !grouped || recorded != &data {
+                return Err(invalid("conflicting or repeated tool result"));
+            }
+            return Ok(false);
+        }
+        self.results.insert(id, data);
+        Ok(true)
+    }
+    fn complete(&self) -> bool {
+        self.results.len() == self.calls.len()
+    }
+    fn ordered(&self) -> Vec<Value> {
+        self.calls
+            .iter()
+            .filter_map(|c| self.results.get(&c.id).cloned())
+            .collect()
+    }
+    fn point(&self) -> ReplayPoint {
+        let (completed, pending): (Vec<_>, Vec<_>) = self
+            .calls
+            .iter()
+            .partition(|c| self.results.contains_key(&c.id));
+        ReplayPoint::Tools {
+            completed: completed
+                .into_iter()
+                .map(|c: &ToolCall| c.id.clone())
+                .collect(),
+            pending: pending.into_iter().cloned().collect(),
+        }
+    }
+}
+
+pub(crate) fn trigger(events: &[Event]) -> Option<&Event> {
+    events.iter().rev().find(|e| {
+        !matches!(
+            e,
+            Event::Observation(_) | Event::TextDelta(_) | Event::TextChunk(_)
+        )
+    })
+}
+
+impl TryFrom<Vec<Event>> for Replay {
+    type Error = Error;
+    fn try_from(source: Vec<Event>) -> Result<Self, Error> {
+        let mut events = Vec::with_capacity(source.len());
+        let mut batch = Batch::default();
+        let mut approval = None;
+        for event in source {
+            if approval.is_some() {
+                return Err(invalid("events after a pending approval"));
+            }
+            match &event {
+                Event::ModelRequest(_) | Event::ModelResponse(_) if !batch.calls.is_empty() => {
+                    return Err(invalid("incomplete tool call sequence"));
+                }
+                Event::ModelRequest(_) if event.inputs()?.is_empty() => {
+                    return Err(invalid("empty model request"));
+                }
+                Event::ModelResponse(data) => {
+                    if !data["message"].is_null()
+                        && (data["message"]["__event__"] != "ag2.events.types.ModelMessage"
+                            || !data["message"]["content"].is_string())
+                    {
+                        return Err(invalid("unrecognized model message"));
+                    }
+                    batch = Batch::new(&event)?;
+                }
+                Event::ToolCalls(_) => {
+                    if batch.listed || batch.calls.is_empty() || event.calls()? != batch.calls {
+                        return Err(invalid("tool batch differs from model response"));
+                    }
+                    batch.listed = true;
+                }
+                Event::ToolCall(data) => batch.announce(data)?,
+                Event::ToolResult(data) => {
+                    batch.remember(data.clone(), false)?;
+                }
+                Event::ToolResults(data) => {
+                    let items = data["results"]
+                        .as_array()
+                        .filter(|a| !a.is_empty())
+                        .ok_or_else(|| invalid("empty result batch"))?;
+                    let mut new = Vec::new();
+                    for entry in items {
+                        if batch.remember(entry.clone(), true)? {
+                            new.push(Event::ToolResult(entry.clone()));
+                        }
+                    }
+                    if batch.complete() {
+                        // Python may store server and client results in distinct
+                        // batches. Present a single batch in model call order.
+                        let mut record = data.clone();
+                        record["results"] = Value::Array(batch.ordered());
+                        events.push(Event::ToolResults(record));
+                        batch = Batch::default();
+                    } else {
+                        // Retain every completed action while its siblings await
+                        // results. Do not treat a partial wrapper as a trigger.
+                        events.extend(new);
+                    }
+                    continue;
+                }
+                Event::PendingApproval { id, calls } => {
+                    if id.is_empty()
+                        || calls.is_empty()
+                        || *calls != batch.calls
+                        || batch.complete()
+                    {
+                        return Err(invalid("approval does not match outstanding calls"));
+                    }
+                    approval = Some(ReplayPoint::PendingApproval {
+                        id: id.clone(),
+                        calls: calls.clone(),
+                    });
+                }
+                Event::Unknown(v) => {
+                    return Err(Error::UnsupportedEvent(v["__event__"].to_string()));
+                }
+                _ => {}
+            }
+            events.push(event);
+        }
+        // A crash can happen after the last per-call append but before
+        // ToolResultsEvent is committed. Only the envelope needs rebuilding.
+        if !batch.calls.is_empty() && batch.complete() {
+            let ordered: Vec<_> = batch.ordered().into_iter().map(Event::ToolResult).collect();
+            events.push(Event::results(&ordered));
+            batch = Batch::default();
+        }
+        Event::messages(&events)?;
+        let point = if let Some(point) = approval {
+            point
+        } else if !batch.calls.is_empty() {
+            batch.point()
+        } else {
+            match trigger(&events) {
+                Some(Event::ModelRequest(_)) => ReplayPoint::Model,
+                Some(event @ Event::ToolResults(_)) => {
+                    if event.final_reply()?.is_some() {
+                        ReplayPoint::FinalTool
+                    } else {
+                        ReplayPoint::Model
+                    }
+                }
+                Some(Event::ModelResponse(_)) => ReplayPoint::Finished,
+                _ => return Err(invalid("no replayable event")),
+            }
+        };
+        Ok(Self { events, point })
+    }
+}

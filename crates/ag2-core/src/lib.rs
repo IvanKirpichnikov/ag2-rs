@@ -5,11 +5,13 @@ mod observation;
 pub use observation::*;
 mod input;
 mod model;
+mod replay;
 mod storage;
 pub use event::*;
 pub use froodi;
 pub use input::*;
 pub use model::*;
+pub use replay::*;
 pub use storage::*;
 pub use tower;
 

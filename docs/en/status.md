@@ -14,6 +14,7 @@ Development of version `0.1.0` follows the [port roadmap](roadmap.md). The works
 | AG-UI | Axum router, typed events, media, client tools and approval interrupts | Thread history comes from the client. Outstanding approvals are local to the adapter |
 | MCP | Client and `ask` server, stdio, Streamable HTTP, filters, approvals and conversations | Elicitation, client sampling and MCP Apps are pending |
 | Compatibility | Requests, responses, tool calls and results | The baseline compares 15 events with Python including media and final tool replies. Timestamps and missing usage counts are normalized |
+| [Interrupted conversations](guide.md#migrating-an-interrupted-conversation) | Preflight, partial tool batches and explicit recovery of external results | Four interruption points in each direction with Python. Pending approvals stay in the original conversation |
 | Run events | Task start, completion, failure, cancellation, delegation and tool errors | Checks cover archival fidelity and decoding Rust events in Python. Use `capability` to opt in to publication. [Field mapping](guide.md#run-and-delegation-events) |
 
 Unrecognized events are preserved as `Event::Unknown`. Execution stops at unsupported events. `PendingApproval` and additional provider metadata use Rust extensions. Try a copy of your own history before migrating it.

@@ -98,6 +98,8 @@ jobs:
         run: python tests/compatibility/compare.py
       - name: Run lifecycle, delegation and private errors
         run: python tests/compatibility/compare_events.py
+      - name: Interrupted tool batches in both directions
+        run: python tests/compatibility/compare_replay.py
       - name: MCP stdio in both directions
         run: python tests/compatibility/compare_mcp.py
       - name: AG-UI capabilities and streams

@@ -153,9 +153,39 @@ let agent = agent.tools(tools.clone());
 
 Зарегистрируйте `RegisteredTool::new(tool).approval_required()`. Сервис Tower в `.approval_handler(...)` может вернуть решение во время запроса. Без обработчика агент сохраняет пакет и возвращает `Error::ApprovalRequired(pending)`. Проверьте права пользователя и все аргументы. Для продолжения вызовите `agent.approve(*pending, allow).await`. Решение относится ко всем защищённым вызовам пакета. Встроенные хранилища атомарно снимают ожидающее подтверждение. Это защищает от двойного подтверждения, но внешний побочный эффект всё равно требует собственной идемпотентности.
 
-Сохраняйте историю в `Arc::new(ag2::storage::FsHistory::new(path))` через `.history(...)` или используйте `RedisHistory::connect(url).await?`. При перезапуске откройте тот же диалог и вызовите `recover()`. Автоматический повтор разрешён по умолчанию только для инструментов, отмеченных `.idempotent()`. При `Error::Unresolved` сначала проверьте состояние внешней операции. Для `resume(events)` передавайте проверенную историю с запросом модели или завершённым пакетом результатов в конце. Метод заменяет историю диалога.
+Сохраняйте историю в `Arc::new(ag2::storage::FsHistory::new(path))` через `.history(...)` или используйте `RedisHistory::connect(url).await?`. При перезапуске откройте тот же диалог и вызовите `recover()`. Автоматический повтор разрешён по умолчанию только для инструментов, отмеченных `.idempotent()`. При `Error::Unresolved` сначала проверьте состояние внешней операции. Для переноса сохраните копию исходной истории и используйте новый диалог.
 
 `KnowledgeStore` хранит байты отдельно от `History`, а `EventBus` доставляет события в реальном времени. Используйте разные закрытые каталоги для `FsHistory` и `FsKnowledgeStore`. Логи `knowledge::EventLogWriter` содержат сообщения и аргументы инструментов. Ограничивайте доступ к ним.
+
+## Перенос прерванного диалога
+
+Передайте `Replay::inspect` копию доверенных событий. Проверка не вызывает модель и инструменты и не меняет хранилище. Для JSONL используйте `knowledge::decode_checked` или `EventLogWriter::load_checked` с флагом `knowledge`. Они останавливаются на повреждённой строке. Обычный `decode` пропускает такие строки и подходит для просмотра.
+
+```rust
+use ag2::{Error, Event, Replay, ReplayPoint};
+
+fn inspect_copy(copy: &[Event]) -> Result<(), Error> {
+    let replay = Replay::inspect(copy)?;
+    if let ReplayPoint::Tools { completed, pending } = replay.point() {
+        println!("{} completed, {} unresolved", completed.len(), pending.len());
+        for call in pending {
+            println!("{} {}", call.id, call.name);
+        }
+    }
+    Ok(())
+}
+```
+
+| Результат проверки | Следующий шаг |
+| --- | --- |
+| `Model` или `FinalTool` | Передайте `replay.into_events()` в `agent.resume(...)`. Если инструмент уже завершил ход, модель не вызывается |
+| `Tools` | Проверьте незавершённые вызовы. Rust пропускает записанные результаты и по умолчанию повторяет только идемпотентные операции. Клиентские инструменты требуют ответа клиента |
+| `PendingApproval` | Вернитесь к исходному диалогу, вызовите `recover()` и проверьте полномочия перед решением. Перенос ожидающего подтверждения запрещён |
+| `Finished` | Ответ уже записан. Для новой реплики продолжайте исходный диалог или добавьте в копию новый `Event::request` |
+
+Если внешний сервис успел выполнить операцию до сбоя, получите её результат по идентификатору и вызовите `replay.resolve([(id, result)])?`, где `result` имеет тип `ToolResult`. Сохранённые ответы заменить нельзя. Без достоверного результата не повторяйте необратимое действие. При следующем сбое продолжайте через `conversation.recover()` на стороне получателя. Повторный импорт старой копии в новый диалог не знает о позднейших операциях.
+
+[Пример Rust](../../crates/ag2/examples/replay.rs) и [сравнение с Python](../../tests/compatibility/compare_replay.py) показывают четыре границы прерывания пакета. Для Python приложение явно декодирует доверенные типы и соединяет имеющиеся и проверенные результаты в порядке вызовов перед `Agent.resume`.
 
 ## Несколько агентов
 
@@ -214,6 +244,7 @@ target/compat-env/bin/python -m pip install -r tests/compatibility/requirements.
 export CARGO_BUILD_JOBS=1
 target/compat-env/bin/python tests/compatibility/compare.py
 target/compat-env/bin/python tests/compatibility/compare_events.py
+target/compat-env/bin/python tests/compatibility/compare_replay.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

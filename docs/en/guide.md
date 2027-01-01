@@ -153,9 +153,39 @@ Tools run concurrently by default. `Concurrency::Limited` caps simultaneous call
 
 Register `RegisteredTool::new(tool).approval_required()`. A Tower service in `.approval_handler(...)` can answer during a turn. Without a handler the agent persists the batch and returns `Error::ApprovalRequired(pending)`. Check the user's permissions and review all arguments. Resume via `agent.approve(*pending, allow).await`. The decision applies to all gated calls in the batch. Built-in histories consume the marker atomically to prevent duplicate decisions. External effects still need their own idempotency guarantees.
 
-Pass `Arc::new(ag2::storage::FsHistory::new(path))` to `.history(...)` or use `RedisHistory::connect(url).await?`. To recover after a restart, reopen the same conversation and call `recover()`. By default only tools marked `.idempotent()` are eligible for automatic retry. On `Error::Unresolved` check the external operation before proceeding. To use `resume(events)`, supply a trusted transcript ending in a model request or a complete batch of tool results. This replaces the conversation history.
+Pass `Arc::new(ag2::storage::FsHistory::new(path))` to `.history(...)` or use `RedisHistory::connect(url).await?`. To recover after a restart, reopen the same conversation and call `recover()`. By default only tools marked `.idempotent()` are eligible for automatic retry. On `Error::Unresolved` check the external operation before proceeding. Use a copy of the original history and a fresh conversation for migration.
 
 `KnowledgeStore` stores bytes separately from `History`. `EventBus` provides live delivery. Keep `FsHistory` and `FsKnowledgeStore` in separate private directories. Restrict access to `knowledge::EventLogWriter` logs because they can include messages and tool arguments.
+
+## Migrating an interrupted conversation
+
+Pass a copy of trusted events to `Replay::inspect`. It performs no model calls, tool calls or writes. For JSONL use `knowledge::decode_checked` or `EventLogWriter::load_checked` with the `knowledge` feature. These readers stop at a damaged line. The regular `decode` skips such lines for browsing.
+
+```rust
+use ag2::{Error, Event, Replay, ReplayPoint};
+
+fn inspect_copy(copy: &[Event]) -> Result<(), Error> {
+    let replay = Replay::inspect(copy)?;
+    if let ReplayPoint::Tools { completed, pending } = replay.point() {
+        println!("{} completed, {} unresolved", completed.len(), pending.len());
+        for call in pending {
+            println!("{} {}", call.id, call.name);
+        }
+    }
+    Ok(())
+}
+```
+
+| Replay point | Next step |
+| --- | --- |
+| `Model` or `FinalTool` | Pass `replay.into_events()` to `agent.resume(...)`. A final tool answer bypasses the model |
+| `Tools` | Review the pending calls. Rust skips recorded results and retries only idempotent operations by default. Client tools still need a client answer |
+| `PendingApproval` | Reopen the original conversation, call `recover()` and check authorization before deciding. Pending approvals cannot be imported |
+| `Finished` | A reply already exists. Continue the original conversation or add a new `Event::request` to the copy for another turn |
+
+If a remote service completed an operation before the crash, verify its outcome by ID and call `replay.resolve([(id, result)])?` with a `ToolResult`. This cannot overwrite saved results. Leave irreversible actions pending until their outcome is known. After a later crash use `conversation.recover()` at the destination. An old copy imported into a new conversation cannot know about later effects.
+
+The [Rust example](../../crates/ag2/examples/replay.rs) and [Python comparison](../../tests/compatibility/compare_replay.py) exercise four interruption points. On the Python side the application chooses trusted decoders and combines known and reconciled results in call order before `Agent.resume`.
 
 ## Multiple agents
 
@@ -214,6 +244,7 @@ target/compat-env/bin/python -m pip install -r tests/compatibility/requirements.
 export CARGO_BUILD_JOBS=1
 target/compat-env/bin/python tests/compatibility/compare.py
 target/compat-env/bin/python tests/compatibility/compare_events.py
+target/compat-env/bin/python tests/compatibility/compare_replay.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

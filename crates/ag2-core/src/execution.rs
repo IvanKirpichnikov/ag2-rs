@@ -125,25 +125,76 @@ impl<D: Output> Turn<'_, D> {
                 if let Some(Event::PendingApproval { id, calls }) = events.last() {
                     return Err(self.pending(id, calls));
                 }
-                if let Some(call) = outstanding(&events)?.first() {
-                    return Err(Error::Unresolved(call.id.clone()));
+                if !events.is_empty() {
+                    let replay = Replay::try_from(events)?;
+                    if let ReplayPoint::Tools { pending, .. } = replay.point() {
+                        return Err(Error::Unresolved(pending[0].id.clone()));
+                    }
+                    if matches!(replay.point(), ReplayPoint::Model | ReplayPoint::FinalTool)
+                        && !matches!(
+                            crate::replay::trigger(replay.events()),
+                            Some(Event::ModelRequest(_))
+                        )
+                    {
+                        return Err(Error::Config(
+                            "recover the interrupted tool round before asking".into(),
+                        ));
+                    }
+                    events = replay.into_events();
                 }
                 self.record(&mut events, vec![Event::request(text)]).await?;
             }
-            Start::Resume(trajectory) => {
-                // Validate before replacing a durable history.
-                Event::messages(&trajectory)?;
-                if !matches!(
-                    trajectory.last(),
-                    Some(Event::ModelRequest(_) | Event::ToolResults(_))
-                ) {
+            start @ (Start::Resume(_) | Start::Recover) => {
+                let importing = matches!(start, Start::Resume(_));
+                if importing && matches!(events.last(), Some(Event::PendingApproval { .. })) {
                     return Err(Error::Config(
-                        "resume expects a request or completed tool batch as trigger".into(),
+                        "resolve the existing approval before replacing history".into(),
                     ));
                 }
-                validate_pairs(&trajectory)?;
-                cfg.history.replace(self.id(), &trajectory).await?;
-                events = trajectory;
+                let source = if let Start::Resume(trajectory) = start {
+                    trajectory
+                } else {
+                    events.clone()
+                };
+                let replay = Replay::try_from(source)?;
+                let needs_tools = match replay.point() {
+                    ReplayPoint::Finished => {
+                        return Err(Error::Config("no interrupted turn".into()));
+                    }
+                    ReplayPoint::PendingApproval { id, calls } => {
+                        if importing {
+                            return Err(Error::Config(
+                                "approval belongs to its original conversation".into(),
+                            ));
+                        }
+                        return Err(self.pending(id, calls));
+                    }
+                    ReplayPoint::Tools { pending, .. } => {
+                        // An older copy must not overwrite progress journalled
+                        // since import. Reopen this conversation and recover it.
+                        if importing && !events.is_empty() {
+                            return Err(Error::Config(
+                                "import incomplete tools into a fresh conversation or use recover"
+                                    .into(),
+                            ));
+                        }
+                        for call in pending {
+                            if !cfg.is_client_tool(&call.name) && !self.can_retry(call) {
+                                return Err(Error::Unresolved(call.id.clone()));
+                            }
+                        }
+                        true
+                    }
+                    ReplayPoint::Model | ReplayPoint::FinalTool => false,
+                };
+                if replay.events() != events {
+                    cfg.history.replace(self.id(), replay.events()).await?;
+                }
+                events = replay.into_events();
+                if needs_tools {
+                    self.batch(&mut events, scope, budget, &mut errors, None, true)
+                        .await?;
+                }
             }
             Start::Approve(pending, allow) => {
                 let Some(Event::PendingApproval { id, calls }) = events.last() else {
@@ -155,6 +206,12 @@ impl<D: Output> Turn<'_, D> {
                 {
                     return Err(Error::Config(
                         "approval does not match pending calls".into(),
+                    ));
+                }
+                let validated = Replay::inspect(&events)?;
+                if validated.events() != events {
+                    return Err(Error::Config(
+                        "approval history requires reconciliation".into(),
                     ));
                 }
                 events.pop();
@@ -203,20 +260,6 @@ impl<D: Output> Turn<'_, D> {
                 fresh.push(Event::results(&ordered));
                 self.record(&mut events, fresh).await?;
             }
-            Start::Recover => {
-                if let Some(Event::PendingApproval { id, calls }) = events.last() {
-                    return Err(self.pending(id, calls));
-                }
-                if !outstanding(&events)?.is_empty() {
-                    self.batch(&mut events, scope, budget, &mut errors, None, true)
-                        .await?;
-                } else if !matches!(
-                    events.last(),
-                    Some(Event::ModelRequest(_) | Event::ToolResults(_))
-                ) {
-                    return Err(Error::Config("no interrupted turn".into()));
-                }
-            }
         }
         let mut messages = Event::messages(&events)?;
         if !cfg.prompt.is_empty() {
@@ -225,7 +268,7 @@ impl<D: Output> Turn<'_, D> {
         let tools = cfg.tool_schemas();
         let output = response_schema::<O>();
         loop {
-            if let Some(batch) = events.last()
+            if let Some(batch) = crate::replay::trigger(&events)
                 && let Some((body, metadata, event)) = batch.final_reply()?
             {
                 self.record(&mut events, vec![event]).await?;
@@ -303,6 +346,18 @@ impl<D: Output> Turn<'_, D> {
         }))
     }
 
+    fn can_retry(&self, call: &ToolCall) -> bool {
+        match self.config.recovery {
+            Recovery::Manual => false,
+            Recovery::IdempotentOnly => self
+                .config
+                .tools
+                .get(&call.name)
+                .is_some_and(|t| t.idempotent),
+            Recovery::RetryAll => true,
+        }
+    }
+
     async fn batch(
         &self,
         events: &mut Vec<Event>,
@@ -314,25 +369,11 @@ impl<D: Output> Turn<'_, D> {
     ) -> Result<(), Error> {
         let cfg = &self.config;
         let calls = outstanding(events)?;
-        let mut completed = HashMap::new();
-        if recovering {
-            completed = completed_calls(events);
-            for call in &calls {
-                if completed.contains_key(&call.id) || cfg.is_client_tool(&call.name) {
-                    continue;
-                }
-                let retry = match cfg.recovery {
-                    Recovery::Manual => false,
-                    Recovery::IdempotentOnly => {
-                        cfg.tools.get(&call.name).is_some_and(|t| t.idempotent)
-                    }
-                    Recovery::RetryAll => true,
-                };
-                if !retry {
-                    return Err(Error::Unresolved(call.id.clone()));
-                }
-            }
-        }
+        let mut completed = if recovering || approval.is_some() {
+            completed_calls(events)
+        } else {
+            HashMap::new()
+        };
         let gated = |c: &ToolCall| {
             !completed.contains_key(&c.id) && cfg.tools.get(&c.name).is_some_and(|t| t.approval)
         };
@@ -510,25 +551,4 @@ fn outstanding(events: &[Event]) -> Result<Vec<ToolCall>, Error> {
         }
     }
     Ok(vec![])
-}
-fn validate_pairs(events: &[Event]) -> Result<(), Error> {
-    let mut ids = HashSet::new();
-    for message in Event::messages(events)? {
-        if let Some(id) = message.tool_call_id {
-            if !ids.remove(&id) {
-                return Err(Error::Config("unmatched tool result".into()));
-            }
-        } else if !ids.is_empty() {
-            return Err(Error::Config("incomplete tool call sequence".into()));
-        }
-        for c in message.tool_calls {
-            if !ids.insert(c.id) {
-                return Err(Error::Config("duplicate tool call".into()));
-            }
-        }
-    }
-    if !ids.is_empty() {
-        return Err(Error::Config("missing tool results".into()));
-    }
-    Ok(())
 }
