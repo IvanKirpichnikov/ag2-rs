@@ -914,23 +914,22 @@ dependencies = [
 
 [[package]]
 name = "froodi"
-version = "1.0.0-beta.20"
+version = "1.0.0-beta.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "481bc3bf41aee2f5b7877c51d24b4c70ef196219fc9d6a101c18344ea5023abc"
+checksum = "a60ca11af22ef52c558db8769603603f6d43f04b92b00dcef7ff9b91dfe6d706"
 dependencies = [
  "anyhow",
  "froodi-macros",
  "thiserror",
  "tokio",
  "tracing",
- "version_check",
 ]
 
 [[package]]
 name = "froodi-macros"
-version = "1.1.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b53b1c13ec9de7a5949bdfb417d3362cd61edd666c59988f27f293c4c2f13801"
+checksum = "5fda2385b0dda62a8294e8a2e191fd98497520d094b9c817dd8f391cea62359c"
 dependencies = [
  "prettyplease",
  "proc-macro-crate",

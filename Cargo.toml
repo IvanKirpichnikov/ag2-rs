@@ -21,7 +21,7 @@ ag2-mcp = { path = "crates/ag2-mcp", version = "=0.1.0" }
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
-froodi = { version = "=1.0.0-beta.20", features = ["async"] }
+froodi = { version = "=1.0.0-beta.21", features = ["async"] }
 futures = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 schemars = "1"
