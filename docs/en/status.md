@@ -17,6 +17,7 @@ Development of version `0.1.0` follows the [port roadmap](roadmap.md). The works
 | [Tasks](guide.md#tasks-and-checkpoints) | `Task`, events, progress, cancellation, expiry, owner-scoped checkpoints | Standalone or agent-bound. File resumption tested in a separate process |
 | [Background agents](guide.md#background-agents) | Task IDs, events, progress, results, targeted cancellation and parent delivery | Stored events survive restart. Workers are never restarted automatically |
 | [History selection](guide.md#history-selection) | Conversation filter, sliding window, token estimate and preview | Context targets keep related tools together. Full history stays in storage |
+| [Compaction](guide.md#conversation-compaction) | Post-turn window or summary, budgets, usage and persistent boundary | Full journal retained. Python `compaction_verifier` checks resumable cuts |
 | Tools | `#[tool]`, `Tool`, Froodi, Tower layers, limits, approvals and recovery | Rust checks input and result types. Missing tool dependencies surface at invocation |
 | Models | OpenAI Responses and Chat Completions, Anthropic, Gemini, Ollama, Mistral, xAI, Z.ai, DashScope, Vertex AI, Bedrock and TypeSafe | HTTP tests with local fixtures including SSE, NDJSON and AWS EventStream. Live models and accounts remain unverified |
 | Storage | Memory, Unix files, Redis, Pub/Sub and JSONL logs | Use one conversation owner for ordinary turns. Atomic approval consumption specifically prevents duplicate decisions |

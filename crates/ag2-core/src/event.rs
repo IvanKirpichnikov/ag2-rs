@@ -41,6 +41,7 @@ fn failure_kind(record: &Value) -> Option<ToolFailureKind> {
 pub enum Event {
     ModelRequest(Value),
     ModelResponse(Value),
+    CompactionSummary(Box<crate::CompactionSummary>),
     /// A source-level accounting record. Never forwarded to the model.
     Usage(Value),
     ToolCalls(Value),
@@ -67,6 +68,14 @@ impl TryFrom<Value> for Event {
             "ag2.events.input_events.ModelRequest"
             | "ag2.events.input_events.DrainedModelRequest" => Self::ModelRequest(v),
             "ag2.events.types.ModelResponse" => Self::ModelResponse(v),
+            "ag2.compact.CompactionSummary" => {
+                let mut data = v.clone();
+                data.as_object_mut().unwrap().remove("__event__");
+                match serde_json::from_value(data) {
+                    Ok(summary) => Self::CompactionSummary(summary),
+                    Err(_) => Self::Unknown(v),
+                }
+            }
             "ag2.events.types.UsageEvent" => Self::Usage(v),
             "ag2.events.tool_events.ToolCallsEvent" => Self::ToolCalls(v),
             "ag2.events.tool_events.ToolCallEvent" => Self::ToolCall(v),
@@ -126,6 +135,11 @@ impl From<Event> for Value {
             | Event::TextChunk(v)
             | Event::Unknown(v) => v,
             Event::Observation(observation) => json!(observation),
+            Event::CompactionSummary(summary) => {
+                let mut value = json!(summary);
+                value["__event__"] = json!("ag2.compact.CompactionSummary");
+                value
+            }
             Event::PartDelta(input) => {
                 json!({"__event__":"ag2_rs.PartDelta","part":input.to_event()})
             }
@@ -270,6 +284,12 @@ impl Event {
         let mut messages = vec![];
         for event in events {
             match event {
+                Event::CompactionSummary(summary) => {
+                    messages.push(Message::new(
+                        Role::User,
+                        format!("[Summary of earlier conversation]\n{}", summary.summary),
+                    ));
+                }
                 Event::ModelRequest(v) => {
                     messages.push(Message::from_parts(Role::User, inputs(v)?));
                 }

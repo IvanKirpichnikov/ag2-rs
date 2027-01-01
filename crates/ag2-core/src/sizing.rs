@@ -31,6 +31,7 @@ pub(crate) fn estimate(event: &Event, scale: NonZeroUsize) -> Result<usize, Erro
     };
     Ok(match event {
         Event::ModelRequest(_) => parts(event.inputs()?),
+        Event::CompactionSummary(summary) => count(&summary.summary),
         Event::ModelResponse(v) => {
             let text = v["message"]["content"].as_str().map_or(0, count);
             let files = v["files"]

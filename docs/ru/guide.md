@@ -32,6 +32,33 @@ let agent = agent.prompt("Count").assembler(policies);
 
 `Agent::policy`, `RunOptions::policy` и `PluginSession::policy` добавляют шаги в этом порядке. Собственная реализация `AssemblyPolicy` может читать зависимости Froodi через `AssemblyContext::get` во время запуска. У автономного предпросмотра нет области запроса. Для проверки реального вызова вместе со схемами и настройками откройте `TestConfig::requests()`. [Пример](../../crates/ag2/examples/assembly.rs) печатает запрос после двух вызовов инструментов.
 
+## Сжатие диалога
+
+Метод `Agent::compact` проверяет пороги после успешного хода. Достаточно превысить один из них. Ноль отключает соответствующий порог. Незавершённые вызовы, запросы подтверждения и ожидание результатов клиента оставляют историю без изменений.
+
+```rust
+use ag2::{CompactStrategy, CompactTrigger};
+
+let chat = agent
+    .compact(
+        CompactTrigger { max_events: 80, max_tokens: 8_000, ..Default::default() },
+        CompactStrategy::summarize(24, summary_model),
+    )
+    .conversation_with_id("trip")?;
+let reply = chat.ask("Choose a destination").await?;
+let original = chat.history().await?;
+let active = chat.compacted_history().await?;
+let boundary = chat.compaction_boundary().await?;
+```
+
+`CompactStrategy::tail_window(24)` оставляет последние 24 события диалога и при необходимости сдвигает границу за весь пакет инструментов. Если после сдвига контекст пуст, остаётся прежняя история. `summarize` дополнительно вызывает указанную модель без инструментов и добавляет `CompactionSummary` перед оставшимися репликами. Сводка видна как пользовательское сообщение. Модель получает текст, аргументы вызовов и публичные результаты, вместо вложений идут обозначения типов. Выбирайте модель с подходящими условиями обработки данных. Расход учитывается в общих лимитах и в `UsageReport` с видом `compaction`.
+
+Полный журнал остаётся в `History`. Сжатие сокращает контекст модели, место на диске по-прежнему занимает весь журнал. Под ключом с префиксом `ag2-rs.compaction.` хранится граница и сводка. При повторном открытии используйте тот же ID и хранилище, снова настройте `compact`. Перед применением границы сверяется контрольная сумма исходного префикса. При замене диалога старая сводка игнорируется.
+
+Если запись не удалась, ответ остаётся доступен, `reply.compaction` содержит `Some(CompactionOutcome::Failed)`, а подписчики получают `CompactionFailed`. Реализации `History` должны атомарно заменять запись границы. `Replay::actions()` читает результаты в порядке вызовов. `resumable_cuts()` даёт позиции после полных пакетов в проверенной записи. Оба метода работают без исполнения инструментов.
+
+[Пример сжатия](../../crates/ag2/examples/compact.rs) можно запустить командой `cargo run -p ag2 --example compact`.
+
 ## Контекст реплики
 
 `RunOptions` задаёт значения для агента, конкретного дескриптора диалога или отдельного запуска. Каждый следующий уровень переопределяет только указанные поля. В примере первая реплика использует `ru` и лимит 128, вторая получает `it` и лимит 512. Новый диалог с этим агентом начнётся с `en`.
@@ -526,6 +553,7 @@ target/compat-env/bin/python tests/compatibility/compare_human.py
 target/compat-env/bin/python tests/compatibility/compare_tasks.py
 target/compat-env/bin/python tests/compatibility/compare_background.py
 target/compat-env/bin/python tests/compatibility/compare_assembly.py
+target/compat-env/bin/python tests/compatibility/compare_compact.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

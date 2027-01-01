@@ -21,6 +21,22 @@ pub enum ReplayPoint {
     Finished,
 }
 
+/// A completed action in issue order, with the recorded public output.
+/// Reading it never resolves or invokes a tool.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedAction {
+    pub call: ToolCall,
+    pub output: ToolResult,
+    pub failure: Option<crate::ToolFailureKind>,
+}
+impl RecordedAction {
+    pub fn signature(&self) -> String {
+        let mut args = self.call.arguments.clone();
+        args.sort_all_objects();
+        format!("{}({args})", self.call.name)
+    }
+}
+
 /// A validated copy, independent of the source store. Inspecting never
 /// dispatches a tool, calls a model or consumes a pending approval.
 #[derive(Clone, Debug)]
@@ -38,6 +54,57 @@ impl Replay {
     }
     pub fn events(&self) -> &[Event] {
         &self.events
+    }
+    /// Exclusive offsets immediately after each complete result batch in
+    /// this validated view. A split handoff has a single resumable boundary.
+    pub fn resumable_cuts(&self) -> impl Iterator<Item = usize> + '_ {
+        self.events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| matches!(e, Event::ToolResults(_)).then_some(i + 1))
+    }
+
+    /// Reconstruct outcomes in model call order. IDs may repeat in later
+    /// rounds, and the same result can occur singly and in its batch wrapper.
+    pub fn actions(&self) -> Result<Vec<RecordedAction>, Error> {
+        let mut indexes = HashMap::new();
+        let mut calls = Vec::new();
+        let mut outputs = HashMap::new();
+        for event in &self.events {
+            if let Event::ModelResponse(_) = event {
+                indexes.clear();
+                for call in event.calls()? {
+                    indexes.insert(call.id.clone(), calls.len());
+                    calls.push(call);
+                }
+            }
+            let results = match event {
+                Event::ToolResults(v) => v["results"]
+                    .as_array()
+                    .ok_or_else(|| invalid("missing result batch"))?
+                    .as_slice(),
+                Event::ToolResult(v) => std::slice::from_ref(v),
+                _ => continue,
+            };
+            for raw in results {
+                let id = object_id(raw, "parent_id")?;
+                if let Some(position) = indexes.remove(id) {
+                    outputs.insert(position, Event::ToolResult(raw.clone()));
+                }
+            }
+        }
+        calls
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, call)| outputs.remove(&i).map(|event| (call, event)))
+            .map(|(call, event)| {
+                Ok(RecordedAction {
+                    call,
+                    output: event.tool_output()?,
+                    failure: event.tool_failure(),
+                })
+            })
+            .collect()
     }
     pub fn into_events(self) -> Vec<Event> {
         self.events
@@ -203,7 +270,9 @@ impl TryFrom<Vec<Event>> for Replay {
                 return Err(invalid("events after a pending approval"));
             }
             match &event {
-                Event::ModelRequest(_) | Event::ModelResponse(_) if !batch.calls.is_empty() => {
+                Event::ModelRequest(_) | Event::ModelResponse(_) | Event::CompactionSummary(_)
+                    if !batch.calls.is_empty() =>
+                {
                     return Err(invalid("incomplete tool call sequence"));
                 }
                 Event::ModelRequest(_) if event.inputs()?.is_empty() => {

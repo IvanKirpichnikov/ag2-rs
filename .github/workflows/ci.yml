@@ -120,6 +120,8 @@ jobs:
         run: python tests/compatibility/compare_background.py
       - name: History windows, token estimates and tool rounds
         run: python tests/compatibility/compare_assembly.py
+      - name: Compaction verifier and recorded actions
+        run: python tests/compatibility/compare_compact.py
       - name: MCP stdio in both directions
         run: python tests/compatibility/compare_mcp.py
       - name: AG-UI capabilities and streams

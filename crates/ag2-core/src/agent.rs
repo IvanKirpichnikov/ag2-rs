@@ -91,6 +91,7 @@ pub(crate) struct Config {
     pub concurrency: Concurrency,
     pub tool_errors: ToolErrors,
     pub limits: Limits,
+    pub compaction: Option<(CompactTrigger, CompactStrategy)>,
     pub recovery: Recovery,
     pub approval: Option<ApprovalService>,
     pub inheritance: Inheritance,
@@ -178,6 +179,7 @@ impl<P: Provider> Agent<String, P> {
             tools: Default::default(),
             client_tools: Default::default(),
             limits: Default::default(),
+            compaction: None,
             concurrency: Default::default(),
             tool_errors: Default::default(),
             inheritance: Default::default(),
@@ -314,6 +316,12 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
     pub fn typed_container<T>(self, app: TypedContainer<T>) -> Self {
         self.container(app.into_container())
     }
+    /// Persist a new context boundary only after a successful, complete turn.
+    /// The original transcript remains available through Conversation::history.
+    pub fn compact(mut self, trigger: CompactTrigger, strategy: CompactStrategy) -> Self {
+        self.config_mut().compaction = Some((trigger, strategy));
+        self
+    }
     pub fn limits(mut self, limits: Limits) -> Self {
         self.config_mut().limits = limits;
         self
@@ -382,8 +390,8 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
         if id.is_empty() {
             return Err(Error::Config("empty conversation id".into()));
         }
-        if id.starts_with(crate::background::PREFIX) {
-            return Err(Error::Config("reserved background history id".into()));
+        if id.starts_with(crate::background::PREFIX) || id.starts_with(crate::compact::PREFIX) {
+            return Err(Error::Config("reserved history id".into()));
         }
         let mut sessions = self.config.sessions.lock().unwrap();
         sessions.retain(|_, s| s.strong_count() > 0);
@@ -786,6 +794,8 @@ pub struct AgentReply<O = String, D = O> {
     pub usage_report: UsageReport,
     pub conversation: Conversation<D>,
     pub tool_errors: Vec<Error>,
+    /// Outcome of automatic maintenance, when triggered after this reply.
+    pub compaction: Option<CompactionOutcome>,
     /// Values after tools and response handlers have run. Not persisted to history.
     pub variables: Variables,
 }

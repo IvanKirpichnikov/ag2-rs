@@ -107,7 +107,12 @@ impl<D: Send + 'static> Turn<'_, D> {
             }=>Err(error),
             r=async{
                 if let Some(lease)=lease{lease.initialize().await?;}
-                let reply=self.drive(start,&request,&budget,output).await?;
+                let mut reply=self.drive(start,&request,&budget,output).await?;
+                if let Some((trigger,strategy))=&self.config.compaction {
+                    reply.compaction=self.maintain(*trigger,strategy,&budget).await;
+                    reply.usage=budget.usage();
+                    reply.usage_report=budget.report();
+                }
                 if let Some(task)=&self.task{task.check_running()?;}
                 Ok(reply)
             }=>r,
@@ -302,6 +307,11 @@ impl<D: Send + 'static> Turn<'_, D> {
                 self.record(&mut events, fresh).await?;
             }
         }
+        let boundary = if cfg.compaction.is_some() {
+            self.boundary_for(&events).await?
+        } else {
+            None
+        };
         let assembler = plugins.assembler(&self.context.assembler);
         let mut fragments = Vec::new();
         if let Some(prompt) = &self.context.prompt {
@@ -335,7 +345,8 @@ impl<D: Send + 'static> Turn<'_, D> {
         // Without policies, extend messages incrementally as tools complete.
         // Otherwise derive a fresh view from the full transcript on every call.
         let mut messages = if assembler.is_empty() {
-            let mut messages = Event::messages(&events)?;
+            let mut messages =
+                Event::messages(&crate::compact::project(&events, boundary.as_ref()))?;
             crate::assembly::instructions(&mut messages, &fragments);
             Some(messages)
         } else {
@@ -359,6 +370,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                     usage_report: budget.report(),
                     conversation: self.conversation.clone(),
                     tool_errors: errors,
+                    compaction: None,
                 });
             }
             if let Some(request) = self.background_inbox(&events).await?.drain() {
@@ -374,7 +386,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                     None => {
                         let view = Assembly {
                             prompts: fragments.clone(),
-                            events: events
+                            events: crate::compact::project(&events, boundary.as_ref())
                                 .iter()
                                 .filter(|e| crate::assembly::conversational(e))
                                 .cloned()
@@ -458,6 +470,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                     usage_report: budget.report(),
                     conversation: self.conversation.clone(),
                     tool_errors: errors,
+                    compaction: None,
                 });
             }
             self.batch(&mut events, &round, budget, &mut errors, None, false)

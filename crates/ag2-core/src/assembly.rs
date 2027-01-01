@@ -137,6 +137,7 @@ pub(crate) fn conversational(event: &Event) -> bool {
     matches!(
         event,
         Event::ModelRequest(_)
+            | Event::CompactionSummary(_)
             | Event::ModelResponse(_)
             | Event::ToolCalls(_)
             | Event::ToolCall(_)
@@ -248,7 +249,10 @@ impl AssemblyPolicy for TokenBudgetPolicy {
 }
 
 pub(crate) fn message(event: &Event) -> bool {
-    matches!(event, Event::ModelRequest(_) | Event::ModelResponse(_))
+    matches!(
+        event,
+        Event::ModelRequest(_) | Event::ModelResponse(_) | Event::CompactionSummary(_)
+    )
 }
 fn split_round(events: &[Event]) -> Option<usize> {
     let mut groups = 0;

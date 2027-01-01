@@ -32,6 +32,33 @@ let agent = agent.prompt("Count").assembler(policies);
 
 `Agent::policy`, `RunOptions::policy` and `PluginSession::policy` add steps in that order. Custom implementations of `AssemblyPolicy` can read Froodi dependencies with `AssemblyContext::get` during execution. Standalone previews have no request scope. Inspect `TestConfig::requests()` for actual calls including schemas and settings. The [example](../../crates/ag2/examples/assembly.rs) prints the request after a two-tool round.
 
+## Conversation compaction
+
+`Agent::compact` checks the thresholds after a successful turn. Exceeding either one triggers compaction. Zero disables a threshold. Incomplete calls, pending approvals and client handoffs leave the history intact.
+
+```rust
+use ag2::{CompactStrategy, CompactTrigger};
+
+let chat = agent
+    .compact(
+        CompactTrigger { max_events: 80, max_tokens: 8_000, ..Default::default() },
+        CompactStrategy::summarize(24, summary_model),
+    )
+    .conversation_with_id("trip")?;
+let reply = chat.ask("Choose a destination").await?;
+let original = chat.history().await?;
+let active = chat.compacted_history().await?;
+let boundary = chat.compaction_boundary().await?;
+```
+
+`CompactStrategy::tail_window(24)` keeps the last 24 conversation events, advancing the cut past a whole tool round if needed. If that leaves an empty context, the previous history stays in place. `summarize` also calls the selected model without tools and prepends a `CompactionSummary` to the remaining turns. Providers see the summary as a user message. The summarizer sees text, call arguments, public results and media type placeholders. Choose a provider appropriate for that data. Maintenance uses the same limits and appears in `UsageReport` under `compaction`.
+
+`History` keeps the complete original journal. Compaction reduces model context while disk usage still reflects the full transcript. The boundary and summary use a separate key under `ag2-rs.compaction.`. Reopen the same ID with the same store and configure `compact` again. The runtime verifies the original prefix checksum before applying the boundary, ignoring stale summaries after a transcript replacement.
+
+On a failed write the reply remains available, `reply.compaction` is `Some(CompactionOutcome::Failed)`, and subscribers receive `CompactionFailed`. History implementations should replace the boundary atomically. `Replay::actions()` reads outcomes in call order. `resumable_cuts()` returns offsets after complete batches in the validated transcript. Neither operation runs tools.
+
+Run the [compaction example](../../crates/ag2/examples/compact.rs) with `cargo run -p ag2 --example compact`.
+
 ## Turn context
 
 `RunOptions` configures the agent, a conversation handle or a single run. Each layer overrides only the fields it supplies. Here the first turn uses `ru` and 128 tokens, the second gets `it` and 512 tokens, and a fresh conversation starts with `en`.
@@ -525,6 +552,7 @@ target/compat-env/bin/python tests/compatibility/compare_human.py
 target/compat-env/bin/python tests/compatibility/compare_tasks.py
 target/compat-env/bin/python tests/compatibility/compare_background.py
 target/compat-env/bin/python tests/compatibility/compare_assembly.py
+target/compat-env/bin/python tests/compatibility/compare_compact.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```
