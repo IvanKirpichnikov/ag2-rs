@@ -99,6 +99,17 @@ pub(crate) struct Config {
     pub dynamic_prompts: Vec<DynamicPrompt>,
 }
 impl Config {
+    fn task(&self, parent: Option<(&Task, &str)>) -> Option<Task> {
+        let mut spec = TaskSpec::new(&self.name);
+        spec.capability = self.capability.clone();
+        if let Some((parent, call_id)) = parent {
+            Some(parent.child(spec).parent_tool_call(call_id).build())
+        } else {
+            self.capability
+                .as_ref()
+                .map(|_| Task::new(&self.name, spec))
+        }
+    }
     pub fn is_client_tool(&self, name: &str) -> bool {
         self.client_tools.contains_key(name) && !self.tools.contains_key(name)
     }
@@ -477,6 +488,12 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
                         conversation: &conversation,
                         bus: conversation.config.bus.clone(),
                         owner: Some(&req.context.scope),
+                        task: conversation.config.task(
+                            req.context
+                                .task
+                                .as_ref()
+                                .map(|task| (task, req.context.call_id.as_str())),
+                        ),
                         context: conversation
                             .config
                             .options
@@ -574,6 +591,7 @@ impl<D: Send + 'static> Conversation<D> {
             local: MemoryEventBus::default(),
         });
         AgentRun {
+            task: self.config.task(None),
             conversation: self.clone(),
             token: CancellationToken::new(),
             events: Arc::downgrade(&bus),
@@ -745,6 +763,7 @@ struct PendingRun<O, D> {
 #[must_use]
 pub struct AgentRun<O = String, D = O> {
     pub conversation: Conversation<D>,
+    task: Option<Task>,
     token: CancellationToken,
     events: Weak<RunEvents>,
     pending: Option<Box<PendingRun<O, D>>>,
@@ -769,6 +788,17 @@ impl<O: Send + 'static, D: Send + 'static> AgentRun<O, D> {
                 .await
         }
     }
+    /// Use an owner-provided task instead of an implicit capability task.
+    pub fn with_task(mut self, task: Task) -> Result<Self, Error> {
+        if self.pending.is_none() {
+            return Err(Error::Config("run already started".into()));
+        }
+        self.task = Some(task);
+        Ok(self)
+    }
+    pub fn task(&self) -> Option<&Task> {
+        self.task.as_ref()
+    }
     /// Override this run only, before start. The next reply uses the conversation defaults.
     pub fn options(mut self, options: RunOptions) -> Result<Self, Error> {
         self.pending
@@ -781,6 +811,7 @@ impl<O: Send + 'static, D: Send + 'static> AgentRun<O, D> {
     pub fn start(&mut self) {
         if let Some(pending) = self.pending.take() {
             let cancel = self.token.clone();
+            let task = self.task.clone();
             self.handle = Some(tokio::spawn(async move {
                 let PendingRun {
                     conversation,
@@ -806,6 +837,7 @@ impl<O: Send + 'static, D: Send + 'static> AgentRun<O, D> {
                     conversation: &conversation,
                     bus,
                     owner: None,
+                    task,
                     context,
                 };
                 turn.execute(start, budget, cancel, &output).await

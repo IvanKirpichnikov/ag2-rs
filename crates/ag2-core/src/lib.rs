@@ -27,6 +27,8 @@ pub use storage::*;
 pub use tower;
 pub use usage::*;
 
+mod task;
+pub use task::*;
 mod tool;
 pub use tool::*;
 pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {

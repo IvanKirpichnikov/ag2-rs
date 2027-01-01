@@ -148,22 +148,28 @@ impl TaskInfo {
             fields,
         }
     }
-    pub(crate) fn started(mut self, capability: &str) -> Observation {
+    pub(crate) fn started(mut self, task: &crate::TaskMetadata) -> Observation {
         self.fields.insert(
             "spec".into(),
             json!({
-                "__dataclass__":"ag2.task.TaskSpec","data":{
-                    "title":self.objective,"description":"","payload":{},"capability":capability
-                }
+                "__dataclass__":"ag2.task.TaskSpec","data":task.spec
             }),
         );
+        self.fields.insert(
+            "parent_tool_call_id".into(),
+            json!(task.parent_tool_call_id),
+        );
         self.fields
-            .insert("parent_tool_call_id".into(), Value::Null);
-        self.fields.insert("expires_at".into(), Value::Null);
+            .insert("expires_at".into(), json!(task.expires_at));
         Observation::TaskStarted(self)
     }
-    pub(crate) fn completed(mut self, stream: uuid::Uuid, body: &str, usage: Usage) -> Observation {
-        self.fields.insert("result".into(), json!(body));
+    pub(crate) fn completed(
+        mut self,
+        stream: uuid::Uuid,
+        body: Value,
+        usage: Usage,
+    ) -> Observation {
+        self.fields.insert("result".into(), body);
         self.fields
             .insert("task_stream".into(), json!({"__uuid__":stream}));
         self.fields
@@ -174,6 +180,9 @@ impl TaskInfo {
         if matches!(error, Error::Cancelled) {
             self.fields.insert("reason".into(), json!("cancelled"));
             return Observation::TaskCancelled(self);
+        }
+        if matches!(error, Error::Limit(crate::Limit::Time)) {
+            return Observation::TaskExpired(self);
         }
         let message = match error {
             Error::Provider(_) => "Model request failed",

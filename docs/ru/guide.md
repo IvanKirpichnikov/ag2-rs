@@ -379,13 +379,41 @@ fn inspect_copy(copy: &[Event]) -> Result<(), Error> {
 
 Для общения равноправных агентов включите `network`. [Пример команды](../../crates/ag2/examples/team.rs) регистрирует агентов в `Hub`, открывает `Discussion` и выполняет три хода. Также доступны `Consulting`, `ConversationProtocol`, `Workflow` и собственные реализации `ChannelProtocol`. Журнал `FileWal` позволяет восстановить состояние канала. Код обработчиков нужно зарегистрировать заново.
 
+## Задачи и контрольные точки
+
+`Task` работает без Hub. Владелец задаёт публичное описание работы и получает через `subscribe()` начало, изменения прогресса и ровно одно конечное событие. Поля прогресса объединяются по ключу. Контрольная точка записывается отдельно, и её содержимое выбирает приложение.
+
+```rust
+use ag2::{KnowledgeCheckpoints, MemoryKnowledgeStore, Task};
+use serde_json::json;
+use std::sync::Arc;
+
+let store = Arc::new(KnowledgeCheckpoints(Arc::new(MemoryKnowledgeStore::default())));
+let task = Task::builder("owner", "index").checkpoint_store(store.clone()).build();
+let mut events = task.subscribe();
+task.run(|t| async move {
+    t.progress(json!({"files": 2})).await?;
+    t.checkpoint(json!({"offset": 2})).await?;
+    Ok("saved")
+}).await?;
+
+let next = Task::builder("owner", "continue")
+    .checkpoint_store(store).resume_from(task.id()).build();
+let state = next.run(|t| async move { Ok(t.resumed_state()) }).await?;
+```
+
+- `MemoryKnowledgeStore` в [примере](../../crates/ag2/examples/tasks.rs) хранит данные в процессе. Для перезапуска передайте выделенный `FsKnowledgeStore` или `RedisKnowledgeStore` в `KnowledgeCheckpoints` либо реализуйте `CheckpointStore`. Не открывайте этот каталог инструментам модели. Берите ID владельца из аутентифицированного приложения. При возобновлении создаётся новый ID, а до начала работы проверяются исходный ID и владелец.
+- Присоедините задачу к агенту через `agent.run("go")?.with_task(task.clone())?`. В `#[tool]` объявите параметр `task: ag2::Task` или используйте `ctx.task` типа `Option<Task>`. В схеме аргументов модели этот параметр отсутствует. При делегировании у дочерней задачи свои ID и прогресс, а в метаданных доступны путь, ID родителя и вызова инструмента.
+- `task.cancel()` запрашивает отмену, `task.expire()` завершает срок досрочно. Для автоматического истечения укажите `.ttl(duration)` в конструкторе. Состояние доступно через `metadata()`, результат завершения через `terminal()`. Локальный канал хранит последние 64 события. Медленный подписчик может получить `Lagged`, итог остаётся доступен владельцу.
+- Описание задачи, прогресс и возвращённый результат видны наблюдателям. Не возвращайте секретные данные из `run`. Возобновление передаёт сохранённое состояние новой операции. Приложение определяет, с какого шага продолжить.
+
 ## События запуска и делегирования
 
-Включите `.capability("research")` и подпишитесь на `AgentRun` перед запуском. Получатель увидит `Event::Observation` с `TaskStarted`, затем события диалога и итог. Для обычных вызовов без `capability` состав потока прежний. Rust публикует эти наблюдения в шине. Для долговременного аудита сохраните их отдельно. История диалога и запрос к модели их не включают.
+Включите `.capability("research")` и подпишитесь на `AgentRun` перед запуском. Получатель увидит `Event::Observation` с `TaskStarted`, затем события диалога и итог. Для вызовов без `capability` и `with_task` состав потока прежний. Rust публикует эти наблюдения в шине. Для долговременного аудита сохраните их отдельно. История диалога и запрос к модели их не включают.
 
 | События AG2 | Что сохраняется при чтении | Поведение в Rust |
 | --- | --- | --- |
-| `TaskStarted`, `TaskProgress` | `task_id`, `agent_name`, `objective`, `spec`, `path`, срок действия и содержимое прогресса | При запуске в `objective` попадает имя агента. Текст запроса остаётся в диалоге |
+| `TaskStarted`, `TaskProgress` | `task_id`, `agent_name`, `objective`, `spec`, `path`, срок действия и содержимое прогресса | В `objective` попадает заголовок задачи, для `capability` используется имя агента. Текст запроса остаётся в диалоге |
 | `TaskCompleted` | `result`, `usage`, UUID потока и расширения | Для произвольного строкового идентификатора диалога создаётся UUID сессии. В собственных событиях Rust использует счётчики запуска |
 | `TaskFailed`, `TaskCancelled`, `TaskExpired` | Данные исключения или причина отмены, если они присутствуют | Собственная ошибка провайдера остаётся у вызывающего кода. Наблюдатели видят общее сообщение. При отмене заполненная очередь не задерживает освобождение ресурсов |
 | Наблюдатели, сжатие, агрегация и `EventLogFailed` | Имя, стратегия, счётчики, контрольные точки, сведения об ошибках и дополнительные поля | Наблюдения доступны для аудита. Чтение записи не запускает повторную обработку |
@@ -436,6 +464,7 @@ target/compat-env/bin/python tests/compatibility/compare_context.py
 target/compat-env/bin/python tests/compatibility/compare_plugins.py
 target/compat-env/bin/python tests/compatibility/compare_spec.py
 target/compat-env/bin/python tests/compatibility/compare_human.py
+target/compat-env/bin/python tests/compatibility/compare_tasks.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

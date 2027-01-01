@@ -72,6 +72,10 @@ fn expand(fun: ItemFn) -> syn::Result<proc_macro2::TokenStream> {
                 args.push(quote! {__context.clone()});
                 continue;
             }
+            if seg.ident == "Task" {
+                args.push(quote!{ __context.task.clone().ok_or_else(||::#ag2::Error::Config("tool needs a running task".into()))? });
+                continue;
+            }
             if seg.ident == "Inject" || seg.ident == "InjectTransient" {
                 let PathArguments::AngleBracketed(types) = &seg.arguments else {
                     return Err(syn::Error::new(ty.span(), "expected an injected type"));

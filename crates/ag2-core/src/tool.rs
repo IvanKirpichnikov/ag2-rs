@@ -13,6 +13,7 @@ use tower::{ServiceExt, service_fn, util::BoxCloneSyncService};
 /// A dependency scope is private to one invocation. Models never receive this object.
 #[derive(Clone)]
 pub struct Context {
+    pub task: Option<crate::Task>,
     pub human: crate::HumanInput,
     pub conversation_id: String,
     pub call_id: String,

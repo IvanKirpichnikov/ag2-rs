@@ -16,6 +16,7 @@ pub(crate) struct Turn<'a, D> {
     pub conversation: &'a Conversation<D>,
     pub bus: Arc<dyn EventBus>,
     pub owner: Option<&'a Scope>,
+    pub task: Option<Task>,
     pub context: RunContext,
 }
 impl<D> std::ops::Deref for Turn<'_, D> {
@@ -37,32 +38,36 @@ impl<D: Send + 'static> Turn<'_, D> {
             _=cancel.cancelled()=>return Err(Error::Cancelled),
             guard=self.session.gate.lock()=>guard,
         };
-        let task = if let Some(capability) = &self.config.capability {
-            let id = new_id();
-            let start = TaskInfo::for_run(&self.config.name, &id).started(capability);
-            tokio::select! {
-                biased;
-                _=cancel.cancelled()=>return Err(Error::Cancelled),
-                sent=self.bus.publish(self.id(), start.into())=>sent?,
-            }
-            Some(id)
-        } else {
-            None
-        };
+        let lease = self
+            .task
+            .as_ref()
+            .map(|task| {
+                task.enter(Some((
+                    &self.config.name,
+                    self.id(),
+                    self.session.stream_id,
+                    &self.bus,
+                )))
+            })
+            .transpose()?;
         let result = self
-            .execute_scoped(start, budget, cancel.clone(), output)
+            .execute_scoped(start, budget, cancel.clone(), output, lease.as_ref())
             .await;
-        if let Some(id) = task {
-            let task = TaskInfo::for_run(&self.config.name, &id);
-            let terminal = match &result {
-                Ok(reply) => task.completed(self.session.stream_id, &reply.body, reply.usage),
-                Err(error) => task.ended(error),
-            };
-            // Try to deliver cancellation, but never block cleanup on a full queue.
+        if let (Some(task), Some(lease)) = (&self.task, lease)
+            && let Some(terminal) = lease.end(
+                result
+                    .as_ref()
+                    .map(|reply| (Value::String(reply.body.clone()), reply.usage)),
+            )
+        {
+            // The owner always has the terminal observation. Cancellation and
+            // expiry must also work if an optional bus subscriber stopped reading.
             let published = tokio::select! {
                 biased;
-                sent=self.bus.publish(self.id(),terminal.into()) => sent,
+                sent=task.publish(terminal)=>sent,
                 _=cancel.cancelled()=>Err(Error::Cancelled),
+                _=task.interrupted()=>Err(Error::Cancelled),
+                _=std::future::ready(()), if matches!(result,Err(Error::Limit(Limit::Time)))=>Ok(()),
             };
             if result.is_ok() {
                 published?;
@@ -77,6 +82,7 @@ impl<D: Send + 'static> Turn<'_, D> {
         budget: Budget,
         cancel: CancellationToken,
         output: &ResponseSchema<O>,
+        lease: Option<&crate::task::TaskLease>,
     ) -> Result<AgentReply<O, D>, Error> {
         let request = self.session.scope.child(DefaultScope::Request)?;
         if let Some(owner) = self.owner {
@@ -96,7 +102,15 @@ impl<D: Send + 'static> Turn<'_, D> {
             biased;
             _=cancel.cancelled()=>Err(Error::Cancelled),
             _=deadline=>Err(Error::Limit(Limit::Time)),
-            r=self.drive(start,&request,&budget,output)=>r,
+            error=async{
+                if let Some(task)=&self.task{task.interrupted().await}else{std::future::pending().await}
+            }=>Err(error),
+            r=async{
+                if let Some(lease)=lease{lease.initialize().await?;}
+                let reply=self.drive(start,&request,&budget,output).await?;
+                if let Some(task)=&self.task{task.check_running()?;}
+                Ok(reply)
+            }=>r,
         };
         request.plugins.lock().unwrap().outcome = match &result {
             Ok(_) => PluginExit::Completed,
@@ -582,6 +596,7 @@ impl<D: Send + 'static> Turn<'_, D> {
         }
         let action = round.scope.child(DefaultScope::Action)?;
         let context = Context {
+            task: self.task.clone(),
             human: HumanInput::bind(
                 self.context.human.as_ref(),
                 self.id(),

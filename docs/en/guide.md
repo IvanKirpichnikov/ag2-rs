@@ -379,13 +379,41 @@ The [Rust example](../../crates/ag2/examples/replay.rs) and [Python comparison](
 
 For peer collaboration enable `network`. The [team example](../../crates/ag2/examples/team.rs) registers agents in a `Hub`, opens a `Discussion` and runs three turns. Other options include `Consulting`, `ConversationProtocol`, `Workflow` and custom implementations of `ChannelProtocol`. `FileWal` supports channel recovery. Register the handlers again after restarting.
 
+## Tasks and checkpoints
+
+A `Task` can run without a Hub. Its owner supplies a public description and uses `subscribe()` to observe the start, progress and exactly one terminal event. Progress updates merge by key. The application decides what to persist in a separate checkpoint.
+
+```rust
+use ag2::{KnowledgeCheckpoints, MemoryKnowledgeStore, Task};
+use serde_json::json;
+use std::sync::Arc;
+
+let store = Arc::new(KnowledgeCheckpoints(Arc::new(MemoryKnowledgeStore::default())));
+let task = Task::builder("owner", "index").checkpoint_store(store.clone()).build();
+let mut events = task.subscribe();
+task.run(|t| async move {
+    t.progress(json!({"files": 2})).await?;
+    t.checkpoint(json!({"offset": 2})).await?;
+    Ok("saved")
+}).await?;
+
+let next = Task::builder("owner", "continue")
+    .checkpoint_store(store).resume_from(task.id()).build();
+let state = next.run(|t| async move { Ok(t.resumed_state()) }).await?;
+```
+
+- The [example](../../crates/ag2/examples/tasks.rs) uses process-local `MemoryKnowledgeStore`. For restart support, pass a dedicated `FsKnowledgeStore` or `RedisKnowledgeStore` to `KnowledgeCheckpoints` or implement `CheckpointStore`. Keep that namespace inaccessible to model tools. Derive the owner ID from the authenticated application. Resuming allocates a fresh ID and checks the previous ID and owner before invoking the operation.
+- Attach a task with `agent.run("go")?.with_task(task.clone())?`. In a `#[tool]` function, take `task: ag2::Task` or read `ctx.task` as `Option<Task>`. The argument is hidden from the model. Delegation gives the child its own ID and progress, with the path, parent ID and tool call ID in its metadata.
+- `task.cancel()` requests cancellation, `task.expire()` signals early expiry and `.ttl(duration)` on the builder sets a deadline. Use `metadata()` to read state and `terminal()` to retrieve the final observation. The local channel retains 64 events. A slow reader can receive `Lagged` and still access the outcome.
+- The task description, progress and returned result are public to observers. Keep secrets out of the return value of `run`. Resumption passes stored state to a fresh operation. The application decides how to continue from it.
+
 ## Run and delegation events
 
-Enable `.capability("research")` and subscribe to the `AgentRun` before starting. The stream delivers `Event::Observation` with `TaskStarted`, the conversation events and a terminal observation. Calls without a capability retain the original stream. Rust publishes these observations to the event bus. Save them separately for durable auditing. They stay out of conversation history and model requests.
+Enable `.capability("research")` and subscribe to the `AgentRun` before starting. The stream delivers `Event::Observation` with `TaskStarted`, the conversation events and a terminal observation. Calls without `capability` or `with_task` retain the original stream. Rust publishes these observations to the event bus. Save them separately for durable auditing. They stay out of conversation history and model requests.
 
 | AG2 events | Fields retained on import | Rust behavior |
 | --- | --- | --- |
-| `TaskStarted`, `TaskProgress` | `task_id`, `agent_name`, `objective`, `spec`, `path`, expiry and progress data | New runs use the agent name for the objective. User input stays in the conversation |
+| `TaskStarted`, `TaskProgress` | `task_id`, `agent_name`, `objective`, `spec`, `path`, expiry and progress data | Explicit tasks use their title for the objective. Implicit capability tasks use the agent name. User input stays in the conversation |
 | `TaskCompleted` | `result`, `usage`, stream UUID and extensions | Opaque conversation IDs get a session UUID. New Rust events report per-run usage |
 | `TaskFailed`, `TaskCancelled`, `TaskExpired` | Exception data or cancellation reason when supplied | A local provider failure goes to the caller. Observers receive a generic error. A full queue cannot hold up cancellation |
 | Observers, compaction, aggregation and `EventLogFailed` | Names, strategy, counts, checkpoints, error details and extra fields | Records are available for auditing. Reading one never starts another operation |
@@ -436,6 +464,7 @@ target/compat-env/bin/python tests/compatibility/compare_context.py
 target/compat-env/bin/python tests/compatibility/compare_plugins.py
 target/compat-env/bin/python tests/compatibility/compare_spec.py
 target/compat-env/bin/python tests/compatibility/compare_human.py
+target/compat-env/bin/python tests/compatibility/compare_tasks.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

@@ -69,7 +69,8 @@ pub mod config {
 }
 pub mod storage {
     pub use ag2_core::{
-        EventBus, History, KnowledgeStore, MemoryEventBus, MemoryHistory, MemoryKnowledgeStore,
+        CheckpointStore, EventBus, History, KnowledgeCheckpoints, KnowledgeStore, MemoryEventBus,
+        MemoryHistory, MemoryKnowledgeStore,
     };
     #[cfg(feature = "fs")]
     pub use ag2_fs::*;
