@@ -85,6 +85,10 @@ impl OllamaConfig {
 
 #[async_trait]
 impl Provider for OllamaConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("ollama", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

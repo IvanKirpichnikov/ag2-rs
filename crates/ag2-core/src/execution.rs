@@ -284,9 +284,7 @@ impl<D: Send + 'static> Turn<'_, D> {
         if let Some(prompt) = &self.context.prompt {
             fragments.push(prompt.clone());
         } else {
-            if !cfg.prompt.is_empty() {
-                fragments.push(cfg.prompt.clone());
-            }
+            fragments.extend(cfg.prompt.iter().filter(|s| !s.is_empty()).cloned());
             if !cfg.dynamic_prompts.is_empty() {
                 let event = Arc::new(
                     crate::replay::trigger(&events)

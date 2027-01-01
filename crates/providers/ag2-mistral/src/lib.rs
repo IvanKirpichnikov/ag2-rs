@@ -42,6 +42,10 @@ fn media(input: &Input) -> Result<Value, Error> {
 
 #[async_trait]
 impl Provider for MistralConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("mistral", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

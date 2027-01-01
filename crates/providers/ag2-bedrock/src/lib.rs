@@ -53,6 +53,10 @@ impl BedrockConfig {
 
 #[async_trait]
 impl Provider for BedrockConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("bedrock", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

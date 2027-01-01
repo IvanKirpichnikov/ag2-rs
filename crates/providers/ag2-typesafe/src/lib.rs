@@ -103,6 +103,10 @@ fn state(request: ModelRequest) -> Result<(String, Value, Value), Error> {
 
 #[async_trait]
 impl Provider for TypeSafeConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("typesafe", &self.0.model))
+    }
+
     async fn complete(
         &self,
         mut request: ModelRequest,

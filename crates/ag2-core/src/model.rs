@@ -266,6 +266,11 @@ impl DeltaSink {
 
 #[async_trait]
 pub trait Provider: Send + Sync + 'static {
+    /// Public model identity for portable manifests. Omit credentials, URLs
+    /// and request parameters. Custom providers can opt out.
+    fn model_ref(&self) -> Option<crate::ModelRef> {
+        None
+    }
     async fn complete(
         &self,
         request: ModelRequest,
@@ -286,6 +291,9 @@ impl DynProvider {
 }
 #[async_trait]
 impl Provider for DynProvider {
+    fn model_ref(&self) -> Option<crate::ModelRef> {
+        self.0.model_ref()
+    }
     async fn complete(
         &self,
         request: ModelRequest,

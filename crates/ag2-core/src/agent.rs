@@ -77,7 +77,8 @@ type Bound = Arc<dyn Fn(&ModelRequest) -> Option<u64> + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct Config {
     pub name: String,
-    pub prompt: String,
+    pub prompt: Vec<String>,
+    pub tool_order: Vec<String>,
     pub capability: Option<String>,
     pub model: ModelService,
     pub bound: Bound,
@@ -102,8 +103,15 @@ impl Config {
         self.client_tools.contains_key(name) && !self.tools.contains_key(name)
     }
     pub fn schemas_from(&self, tools: &BTreeMap<String, RegisteredTool>) -> Vec<ToolSchema> {
-        tools
-            .values()
+        self.tool_order
+            .iter()
+            .filter_map(|name| tools.get(name))
+            .chain(
+                tools
+                    .iter()
+                    .filter(|(name, _)| !self.tools.contains_key(*name))
+                    .map(|(_, t)| t),
+            )
             .map(|t| t.schema.clone())
             .chain(
                 self.client_tools
@@ -124,7 +132,7 @@ pub(crate) struct Session {
 pub struct Agent<O = String, P = DynProvider> {
     pub(crate) config: Arc<Config>,
     provider: Arc<P>,
-    output: ResponseSchema<O>,
+    pub(crate) output: ResponseSchema<O>,
 }
 impl<O, P> Clone for Agent<O, P> {
     fn clone(&self) -> Self {
@@ -143,7 +151,8 @@ impl<P: Provider> Agent<String, P> {
         let meter = provider.clone();
         let config = Config {
             name: name.into(),
-            prompt: String::new(),
+            prompt: Vec::new(),
+            tool_order: Vec::new(),
             capability: None,
             model: BoxCloneSyncService::new(service_fn(move |call: ModelCall| {
                 let client = client.clone();
@@ -190,7 +199,7 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
         self
     }
     pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
-        self.config_mut().prompt = prompt.into();
+        self.config_mut().prompt = vec![prompt.into()];
         self
     }
     /// Evaluate once per run in the Froodi request scope, before the first
@@ -212,11 +221,9 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
     }
     /// Append trusted guidance while preserving the original system prompt.
     pub fn append_prompt(mut self, text: impl AsRef<str>) -> Self {
-        let prompt = &mut self.config_mut().prompt;
-        if !prompt.is_empty() && !text.as_ref().is_empty() {
-            prompt.push('\n');
+        if !text.as_ref().is_empty() {
+            self.config_mut().prompt.push(text.as_ref().to_owned());
         }
-        prompt.push_str(text.as_ref());
         self
     }
     /// Advertise tools that the caller will run externally, without registering
@@ -259,7 +266,11 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
     pub fn tool(mut self, tool: impl Into<RegisteredTool>) -> Self {
         let tool = tool.into();
         if !tool.discovered || !self.config.is_client_tool(&tool.schema.name) {
-            tool.register(&mut self.config_mut().tools);
+            let cfg = self.config_mut();
+            if !cfg.tools.contains_key(&tool.schema.name) {
+                cfg.tool_order.push(tool.schema.name.clone());
+            }
+            tool.register(&mut cfg.tools);
         }
         self
     }

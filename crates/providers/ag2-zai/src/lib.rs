@@ -51,6 +51,10 @@ fn describe_schema(body: &mut Value, schema: Value) -> Result<(), Error> {
 
 #[async_trait]
 impl Provider for ZAIConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("zai", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

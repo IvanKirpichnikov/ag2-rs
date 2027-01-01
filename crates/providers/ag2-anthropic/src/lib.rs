@@ -178,6 +178,10 @@ fn extend(target: &mut Value, text: &Value) {
 
 #[async_trait]
 impl Provider for AnthropicConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("anthropic", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

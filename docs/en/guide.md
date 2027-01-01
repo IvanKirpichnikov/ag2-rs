@@ -68,6 +68,32 @@ let reply = agent.run("check")?
 - Initializers run in registration order. Completion, failure, cancellation and interruption await the `on_close` handlers of successfully opened plugins in reverse order, after tools finish and before Request closes. For resources acquired before the initializer returns, use a Froodi service or a type with `Drop`.
 - Choose a stable public plugin name. History records that name, the schema, discovery and approval flags in `ag2_rs_plugins`. Supply per-run plugins again on recovery or approval. A mismatch stops the run before consuming approval. History omits callback code and variable values.
 
+## Portable AgentSpec
+
+Python AG2 1.4.5 exports `AgentSpec.from_agent(agent).model_dump_json()` with four fields, `name`, `prompt`, `tool_names` and `response_schema`. Applications supply the model separately. Use `AgentManifest` to persist a model choice alongside the specification. It contains `agent` with the original spec and `model` with public `provider` and `name` fields.
+
+```rust
+use ag2::{AgentManifest, AgentSpec, ModelRef};
+
+let spec: AgentSpec = serde_json::from_str(&python_json)?;
+let agent = spec.to_agent(test_model.clone(), [multiply.into()])?;
+let manifest = AgentManifest::from_agent(&agent)?;
+let json = serde_json::to_string(&manifest)?;
+
+let saved: AgentManifest = serde_json::from_str(&json)?;
+let restored = saved.to_agent(
+    |id| (id == &ModelRef::new("testing", "scripted")).then(|| test_model.clone()),
+    [multiply.into()],
+)?;
+```
+
+The [example](../../crates/ag2/examples/spec.rs) and [Python comparison](../../tests/compatibility/compare_spec.py) use a scripted model. In an application, resolve identifiers from an allowlist. HTTP settings, keys, Froodi services, variables and executable functions stay out of the document. Review the instructions and JSON Schema before sharing. They preserve literal values.
+
+- `AgentSpec::from_agent` preserves the order of static instructions and registered tool names. Attach handlers, client and dynamic tools, plugins and `PromptedSchema` again when rebuilding.
+- Like Python's `RawSchema`, the imported schema guides the provider. The response is a string with no local schema validation. Set `.response_schema::<Answer>()` for local typed validation.
+- `serde_json::from_str` rejects unknown fields. `AgentSpec::load_json` skips them and returns `warnings` with paths and suggested corrections. Fields inside `json_schema` pass through unchanged.
+- Supply only authorized tools. `SpecError::MissingTools` lists missing and available names. Unknown models and mismatched model identifiers have distinct errors.
+
 ## Response schemas and transformations
 
 `response_schema::<T>()` sends the JSON schema as a native model option. For a provider that accepts instructions only, use `PromptedSchema::<T>::new()`. It appends the schema to the system message and leaves the request's `response_schema` empty. Use `.template("Return JSON matching {schema}")` for custom wording. Rust validates both modes during deserialization.
@@ -385,6 +411,7 @@ target/compat-env/bin/python tests/compatibility/compare_usage.py
 target/compat-env/bin/python tests/compatibility/compare_responses.py
 target/compat-env/bin/python tests/compatibility/compare_context.py
 target/compat-env/bin/python tests/compatibility/compare_plugins.py
+target/compat-env/bin/python tests/compatibility/compare_spec.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

@@ -62,6 +62,10 @@ fn valid(value: &str) -> bool {
 
 #[async_trait]
 impl Provider for VertexAIConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("vertexai", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

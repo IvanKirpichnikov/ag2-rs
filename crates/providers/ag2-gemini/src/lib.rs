@@ -15,6 +15,10 @@ provider_config!(
 
 #[async_trait]
 impl Provider for GeminiConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("gemini", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

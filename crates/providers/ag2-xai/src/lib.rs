@@ -16,6 +16,10 @@ use ag2_core::{BinaryType as Kind, Part, Role};
 
 #[async_trait]
 impl Provider for XAIConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("xai", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

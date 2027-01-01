@@ -1,5 +1,5 @@
 //! Choose a wire schema independently of the application's return type.
-use crate::{Error, Output, Scope, schema};
+use crate::{Error, Output, ResponseSchemaSpec, Scope, schema};
 use froodi::async_impl::Container;
 use futures::future::BoxFuture;
 use schemars::JsonSchema;
@@ -98,14 +98,14 @@ type Decoder<T> =
 /// A typed response contract. Transformations change only the application
 /// result. The inner schema still describes the JSON the model must produce.
 pub struct ResponseSchema<T> {
-    json: Option<Arc<Value>>,
+    wire: Option<Arc<ResponseSchemaSpec>>,
     template: Option<Arc<str>>,
     decoder: Decoder<T>,
 }
 impl<T> Clone for ResponseSchema<T> {
     fn clone(&self) -> Self {
         Self {
-            json: self.json.clone(),
+            wire: self.wire.clone(),
             template: self.template.clone(),
             decoder: self.decoder.clone(),
         }
@@ -119,13 +119,23 @@ impl<T: Output> Default for ResponseSchema<T> {
 impl<T: Output> ResponseSchema<T> {
     pub fn new() -> Self {
         Self {
-            json: response_schema::<T>().map(Arc::new),
+            wire: response_schema::<T>()
+                .map(ResponseSchemaSpec::generated)
+                .map(Arc::new),
             template: None,
             decoder: Arc::new(|ctx| {
                 Box::pin(async move {
                     decode(&ctx.body).map_err(|e| ResponseError::invalid(ctx.body, e))
                 })
             }),
+        }
+    }
+}
+impl ResponseSchema<String> {
+    pub(crate) fn raw(spec: ResponseSchemaSpec) -> Self {
+        Self {
+            wire: Some(Arc::new(spec)),
+            ..Self::new()
         }
     }
 }
@@ -151,7 +161,7 @@ impl<T: Send + 'static> ResponseSchema<T> {
     {
         let f = Arc::new(f);
         ResponseSchema {
-            json: self.json,
+            wire: self.wire,
             template: self.template,
             decoder: Arc::new(move |ctx| {
                 let f = f.clone();
@@ -167,15 +177,18 @@ impl<T: Send + 'static> ResponseSchema<T> {
         }
     }
     pub fn json_schema(&self) -> Option<&Value> {
+        self.spec().map(|s| &s.json_schema)
+    }
+    pub fn spec(&self) -> Option<&ResponseSchemaSpec> {
         if self.template.is_none() {
-            self.json.as_deref()
+            self.wire.as_deref()
         } else {
             None
         }
     }
     pub fn system_prompt(&self) -> Option<String> {
         let template = self.template.as_ref()?;
-        let schema = self.json.as_ref()?;
+        let schema = &self.wire.as_ref()?.json_schema;
         Some(template.replace("{schema}", &schema.to_string()))
     }
     pub(crate) async fn validate(

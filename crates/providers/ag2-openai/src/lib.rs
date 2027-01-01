@@ -224,6 +224,10 @@ fn metadata(out: &mut ModelResponse, response: &Value, finish: &Value) {
 
 #[async_trait]
 impl Provider for OpenAICompletionsConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("openai-completions", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,
@@ -245,6 +249,10 @@ impl Provider for OpenAICompletionsConfig {
 
 #[async_trait]
 impl Provider for OpenAIResponsesConfig {
+    fn model_ref(&self) -> Option<ag2_core::ModelRef> {
+        Some(ag2_core::ModelRef::new("openai-responses", &self.0.model))
+    }
+
     async fn complete(
         &self,
         request: ModelRequest,

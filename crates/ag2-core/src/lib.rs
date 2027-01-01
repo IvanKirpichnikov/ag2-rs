@@ -12,6 +12,8 @@ mod model;
 mod replay;
 mod response;
 pub use response::*;
+mod spec;
+pub use spec::*;
 mod storage;
 mod usage;
 pub use event::*;

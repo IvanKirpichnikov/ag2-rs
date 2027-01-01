@@ -68,6 +68,32 @@ let reply = agent.run("check")?
 - Инициализаторы вызываются в порядке регистрации. При завершении, ошибке, отмене или паузе все обработчики `on_close` успешно открытых плагинов завершаются в обратном порядке после инструментов и до закрытия Request. Ресурсы, нужные до возврата из инициализатора, помещайте в Froodi или используйте тип с `Drop`.
 - Выберите стабильное публичное имя плагина. История сохраняет имя, схему и признаки удалённого инструмента и подтверждения в `ag2_rs_plugins`. При восстановлении и подтверждении передайте разовый плагин снова. Несовпадение останавливает запуск до расходования подтверждения. Код обработчиков и переменные история не хранит.
 
+## Перенос AgentSpec
+
+Python AG2 1.4.5 экспортирует `AgentSpec.from_agent(agent).model_dump_json()`. В нём четыре поля — `name`, `prompt`, `tool_names` и `response_schema`. Модель подключает приложение. Чтобы сохранить также выбор модели, используйте `AgentManifest`. В нём есть `agent` с исходной спецификацией и `model` с публичными `provider` и `name`.
+
+```rust
+use ag2::{AgentManifest, AgentSpec, ModelRef};
+
+let spec: AgentSpec = serde_json::from_str(&python_json)?;
+let agent = spec.to_agent(test_model.clone(), [multiply.into()])?;
+let manifest = AgentManifest::from_agent(&agent)?;
+let json = serde_json::to_string(&manifest)?;
+
+let saved: AgentManifest = serde_json::from_str(&json)?;
+let restored = saved.to_agent(
+    |id| (id == &ModelRef::new("testing", "scripted")).then(|| test_model.clone()),
+    [multiply.into()],
+)?;
+```
+
+[Пример](../../crates/ag2/examples/spec.rs) и [сравнение с Python](../../tests/compatibility/compare_spec.py) используют тестовую модель. В приложении выбирайте модель по списку разрешённых идентификаторов. Настройки HTTP, ключи, Froodi, переменные и функции не сериализуются. Проверьте сами инструкции и JSON Schema перед публикацией. Литералы в этих полях сохраняются.
+
+- `AgentSpec::from_agent` сохраняет порядок статических инструкций и имён зарегистрированных инструментов. Обработчики, клиентские и динамические инструменты, плагины и `PromptedSchema` подключайте заново.
+- Как и Python `RawSchema`, загруженная схема передаётся модели. Ответ приходит строкой без проверки по этой схеме. Для локальной проверки укажите свой тип через `.response_schema::<Answer>()`.
+- `serde_json::from_str` отклоняет неизвестные поля. `AgentSpec::load_json` пропускает их и возвращает список `warnings` с путями и возможными исправлениями. Поля внутри `json_schema` остаются без изменений.
+- Предоставляйте только разрешённые для этого агента инструменты. `SpecError::MissingTools` перечисляет недостающие и доступные имена. Неизвестная модель и несовпадение идентификаторов дают отдельные ошибки.
+
 ## Схема и преобразование ответа
 
 `response_schema::<T>()` передаёт схему в параметры запроса модели. Если модель принимает только инструкции, выберите `PromptedSchema::<T>::new()`. Схема добавится в системное сообщение, а поле `response_schema` в запросе останется пустым. Для своей формулировки используйте `.template("Верни JSON по схеме {schema}")`. В обоих случаях Rust проверяет ответ при десериализации.
@@ -385,6 +411,7 @@ target/compat-env/bin/python tests/compatibility/compare_usage.py
 target/compat-env/bin/python tests/compatibility/compare_responses.py
 target/compat-env/bin/python tests/compatibility/compare_context.py
 target/compat-env/bin/python tests/compatibility/compare_plugins.py
+target/compat-env/bin/python tests/compatibility/compare_spec.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```
