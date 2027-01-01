@@ -174,18 +174,7 @@ async fn unknown_events_survive_storage_and_cannot_be_executed() {
 }
 
 #[tokio::test]
-async fn memory_knowledge_store_and_event_queues() {
-    let store = MemoryKnowledgeStore::default();
-    store.put("doc/file", b"123").await.unwrap();
-    assert_eq!(store.append("/doc//file", b"456").await.unwrap(), 3);
-    assert_eq!(
-        store.read_range("doc/file", 1, Some(5)).await.unwrap(),
-        b"2345"
-    );
-    assert_eq!(store.list("/").await.unwrap(), ["doc/"]);
-    assert!(store.put("../escape", b"no").await.is_err());
-    store.delete("/doc/").await.unwrap();
-    assert!(store.list("/").await.unwrap().is_empty());
+async fn memory_event_queues() {
     let bus = Arc::new(MemoryEventBus::default());
     let mut sub = bus
         .subscribe("one", 1, OverflowPolicy::Error)

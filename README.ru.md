@@ -58,6 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `mcp` | [Клиент и сервер MCP по stdio и Streamable HTTP](docs/ru/guide.md#mcp) |
 | `network` | Типизированные каналы, маршруты, локальный узел и воспроизведение событий |
 | `fs`, `redis` | Хранение истории и знаний, рассылка событий через Redis Pub/Sub |
+| `sqlite` | [Хранилище знаний SQLite](docs/ru/guide.md#хранилище-знаний-sqlite) |
 | `knowledge`, `tools` | Журналы событий JSONL, наборы инструментов и доступ к хранилищу знаний |
 | `middleware` | Готовые слои Tower |
 

@@ -28,7 +28,8 @@ bedrock = ["dep:ag2-bedrock"]
 typesafe = ["dep:ag2-typesafe"]
 fs = ["dep:ag2-fs"]
 redis = ["dep:ag2-redis"]
-full = ["testing","network","ag-ui","mcp","tools","knowledge","middleware","openai","anthropic","gemini","ollama","mistral","xai","zai","dashscope","vertexai","bedrock","typesafe","fs","redis"]
+sqlite = ["dep:ag2-sqlite"]
+full = ["testing","network","ag-ui","mcp","tools","knowledge","middleware","openai","anthropic","gemini","ollama","mistral","xai","zai","dashscope","vertexai","bedrock","typesafe","fs","redis","sqlite"]
 
 [dependencies]
 ag2-core.workspace = true
@@ -56,6 +57,7 @@ ag2-vertexai = { path = "../providers/ag2-vertexai", version = "=0.1.0", optiona
 ag2-bedrock = { path = "../providers/ag2-bedrock", version = "=0.1.0", optional = true }
 ag2-typesafe = { path = "../providers/ag2-typesafe", version = "=0.1.0", optional = true }
 ag2-fs = { path = "../storage/ag2-fs", version = "=0.1.0", optional = true }
+ag2-sqlite = { path = "../storage/ag2-sqlite", version = "=0.1.0", optional = true }
 ag2-redis = { path = "../storage/ag2-redis", version = "=0.1.0", optional = true }
 
 [dev-dependencies]

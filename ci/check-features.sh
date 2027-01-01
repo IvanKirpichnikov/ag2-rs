@@ -18,5 +18,7 @@ for manifest in crates/providers/ag2-*/Cargo.toml; do
     echo "Checking ag2 with $feature"
     check_ag2 --features "$feature"
 done
+echo 'Checking ag2 with sqlite'
+check_ag2 --features sqlite
 echo 'Checking ag2 with full'
 check_ag2 --features full

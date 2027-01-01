@@ -382,6 +382,25 @@ async fn delivery(ctx: Context) -> Result<String, HumanInputError> {
 - Ask directly via `chat.human().input(...)` or use `ctx.human.ask(...)` in dynamic prompts and plugins. Pending questions are process-local. History omits the exchange itself. A tool result reaches the model and history, so return only the necessary data.
 - Missing handlers, declines and timeouts produce a `HumanInputError`. A tool that propagates the error stops the run without inventing an answer. Normal tool recovery rules apply to interrupted calls. Tool approval is a separate operation.
 
+## SQLite knowledge storage
+
+Enable the `sqlite` feature on `ag2` or depend on `ag2-sqlite` directly. The package builds a bundled SQLite library. Reopen the same file after a restart.
+
+```rust
+use ag2::{KnowledgeStore, storage::SqliteKnowledgeStore};
+
+let db = SqliteKnowledgeStore::open("data/agent.db").await?;
+let offset = db.append("/notes/log", "ёж\n".as_bytes()).await?;
+let notes = db.read_range("/notes/log", offset, None).await?;
+let versions = db.list_versions_under("/notes").await?;
+```
+
+Clones share a connection. Writes reserve the SQLite writer with `BEGIN IMMEDIATE` before reading the size and version. Even across independent connections, `append` returns the byte offset of its own fragment. Tokio's blocking pool runs the database operations. Cancelling a wait after dispatch can still allow a write to commit.
+
+The [AG2 1.4.5 check](../../tests/compatibility/compare_sqlite.py) modifies a copy of a closed database and compares its `entries(path TEXT PRIMARY KEY, content BLOB NOT NULL, version INTEGER NOT NULL DEFAULT 0)` table with a new file. Use UTF-8 and ranges aligned to code points for interchange. Rust accepts arbitrary bytes, collapses `.` and rejects `..`, backslashes and NUL. The root is always an existing directory. Python can return `False` for an empty root.
+
+`list_versions_under` returns a snapshot without Python's `on_change` callbacks. Rust uses the maximum version in the table and on the current connection. Python uses a local counter, so version numbers may differ after opening. Values may be reused after deletion and reopening.
+
 ## Approval and recovery
 
 Register `RegisteredTool::new(tool).approval_required()`. A Tower service in `.approval_handler(...)` can answer during a turn. Without a handler the agent persists the batch and returns `Error::ApprovalRequired(pending)`. Check the user's permissions and review all arguments. Resume via `agent.approve(*pending, allow).await`. The decision applies to all gated calls in the batch. Built-in histories consume the marker atomically to prevent duplicate decisions. External effects still need their own idempotency guarantees.
@@ -553,6 +572,7 @@ target/compat-env/bin/python tests/compatibility/compare_tasks.py
 target/compat-env/bin/python tests/compatibility/compare_background.py
 target/compat-env/bin/python tests/compatibility/compare_assembly.py
 target/compat-env/bin/python tests/compatibility/compare_compact.py
+target/compat-env/bin/python tests/compatibility/compare_sqlite.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

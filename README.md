@@ -58,6 +58,7 @@ The default package exposes the core, Froodi, Tower and the tool macro. Enable i
 | `mcp` | [MCP client and server over stdio and Streamable HTTP](docs/en/guide.md#mcp) |
 | `network` | Typed channels, workflows, a local hub and replay |
 | `fs`, `redis` | Persistent history and knowledge storage, Redis Pub/Sub |
+| `sqlite` | [SQLite knowledge storage](docs/en/guide.md#sqlite-knowledge-storage) |
 | `knowledge`, `tools` | Segmented JSONL event logs, tool sets and scoped knowledge access |
 | `middleware` | Ready-made Tower layers |
 

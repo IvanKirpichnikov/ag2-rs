@@ -2,7 +2,7 @@
 
 [Guide](guide.md) · [Roadmap and issues](roadmap.md) · [Русский](../ru/status.md) · [Upstream](https://github.com/ag2ai/ag2/tree/v1.4.5)
 
-Development of version `0.1.0` follows the [port roadmap](roadmap.md). The workspace contains 24 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential checks require Python.
+Development of version `0.1.0` follows the [port roadmap](roadmap.md). The workspace contains 25 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential checks require Python.
 
 | Area | Available | Coverage boundary |
 | --- | --- | --- |
@@ -20,6 +20,7 @@ Development of version `0.1.0` follows the [port roadmap](roadmap.md). The works
 | [Compaction](guide.md#conversation-compaction) | Post-turn window or summary, budgets, usage and persistent boundary | Full journal retained. Python `compaction_verifier` checks resumable cuts |
 | Tools | `#[tool]`, `Tool`, Froodi, Tower layers, limits, approvals and recovery | Rust checks input and result types. Missing tool dependencies surface at invocation |
 | Models | OpenAI Responses and Chat Completions, Anthropic, Gemini, Ollama, Mistral, xAI, Z.ai, DashScope, Vertex AI, Bedrock and TypeSafe | HTTP tests with local fixtures including SSE, NDJSON and AWS EventStream. Live models and accounts remain unverified |
+| [SQLite](guide.md#sqlite-knowledge-storage) | `ag2-sqlite`, byte-oriented `KnowledgeStore`, version snapshots and transactions | Tested a Python database copy and a new Rust file, concurrent appends and rollback. Use UTF-8 for interchange |
 | Storage | Memory, Unix files, Redis, Pub/Sub and JSONL logs | Use one conversation owner for ordinary turns. Atomic approval consumption specifically prevents duplicate decisions |
 | Collaboration | Subagents, local `Hub`, four protocols, logging and replay | `Hub` agent registration accepts text output. A server for remote participants is pending |
 | AG-UI | Axum router, typed events, media, client tools and approval interrupts | Thread history comes from the client. Outstanding approvals are local to the adapter |

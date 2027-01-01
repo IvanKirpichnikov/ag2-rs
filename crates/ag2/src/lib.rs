@@ -76,4 +76,6 @@ pub mod storage {
     pub use ag2_fs::*;
     #[cfg(feature = "redis")]
     pub use ag2_redis::*;
+    #[cfg(feature = "sqlite")]
+    pub use ag2_sqlite::SqliteKnowledgeStore;
 }

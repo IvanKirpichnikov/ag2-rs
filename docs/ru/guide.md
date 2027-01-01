@@ -382,6 +382,25 @@ async fn delivery(ctx: Context) -> Result<String, HumanInputError> {
 - `chat.human().input(...)` запрашивает текст напрямую, а `ctx.human.ask(...)` доступен в динамических инструкциях и плагинах. Вопросы активны только в текущем процессе. История не записывает их автоматически. Результат инструмента виден модели и попадает в историю, поэтому возвращайте только нужные данные.
 - При отсутствии обработчика, отказе и истечении времени возвращается `HumanInputError`. Если инструмент передаёт ошибку выше, запуск останавливается без подстановки ответа. Для прерванного инструмента действуют обычные правила восстановления. Подтверждение действия остаётся отдельной операцией.
 
+## Хранилище знаний SQLite
+
+Включите флаг `sqlite` у `ag2` или подключите пакет `ag2-sqlite`. Он собирает SQLite вместе с библиотекой. После перезапуска откройте тот же файл.
+
+```rust
+use ag2::{KnowledgeStore, storage::SqliteKnowledgeStore};
+
+let db = SqliteKnowledgeStore::open("data/agent.db").await?;
+let offset = db.append("/notes/log", "ёж\n".as_bytes()).await?;
+let notes = db.read_range("/notes/log", offset, None).await?;
+let versions = db.list_versions_under("/notes").await?;
+```
+
+Клоны используют одно подключение. Запись берёт блокировку SQLite через `BEGIN IMMEDIATE` до чтения длины и версии. Даже у отдельных подключений `append` возвращает смещение своего фрагмента в байтах. Блокирующие операции выполняются в пуле Tokio. Отмена ожидания после запуска операции не гарантирует отмену самой записи.
+
+[Проверка с AG2 1.4.5](../../tests/compatibility/compare_sqlite.py) изменяет копию закрытой базы и сверяет таблицу `entries(path TEXT PRIMARY KEY, content BLOB NOT NULL, version INTEGER NOT NULL DEFAULT 0)` с новым файлом. Для обмена записывайте UTF-8 и выбирайте диапазоны по границам символов. Rust допускает любые байты, сворачивает `.`, отклоняет `..`, обратную косую черту и NUL. Корень всегда существует и служит каталогом. Python может вернуть `False` для пустого корня.
+
+`list_versions_under` возвращает снимок без обратных вызовов Python `on_change`. При записи Rust учитывает максимум в таблице и на текущем подключении. Python использует локальный счётчик, поэтому после открытия номера могут отличаться. После удаления ключей и повторного открытия значения могут использоваться снова.
+
 ## Подтверждение и восстановление
 
 Зарегистрируйте `RegisteredTool::new(tool).approval_required()`. Сервис Tower в `.approval_handler(...)` может вернуть решение во время запроса. Без обработчика агент сохраняет пакет и возвращает `Error::ApprovalRequired(pending)`. Проверьте права пользователя и все аргументы. Для продолжения вызовите `agent.approve(*pending, allow).await`. Решение относится ко всем защищённым вызовам пакета. Встроенные хранилища атомарно снимают ожидающее подтверждение. Это защищает от двойного подтверждения, но внешний побочный эффект всё равно требует собственной идемпотентности.
@@ -554,6 +573,7 @@ target/compat-env/bin/python tests/compatibility/compare_tasks.py
 target/compat-env/bin/python tests/compatibility/compare_background.py
 target/compat-env/bin/python tests/compatibility/compare_assembly.py
 target/compat-env/bin/python tests/compatibility/compare_compact.py
+target/compat-env/bin/python tests/compatibility/compare_sqlite.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

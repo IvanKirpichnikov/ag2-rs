@@ -1,0 +1,17 @@
+[package]
+name = "ag2-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "SQLite knowledge storage compatible with the AG2 entries table"
+
+[dependencies]
+ag2-core.workspace = true
+async-trait.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
