@@ -167,27 +167,39 @@ let agent = agent.tools(tools.clone());
 
 ## Проверка
 
-Из корня репозитория запустите проверки с одним заданием Cargo. Локальные HTTP-тесты открывают порты на loopback. Платные API не вызываются.
+[GitHub Actions](../../.github/workflows/ci.yml) проверяет изменения в `master` и запросах на слияние. Базовые тесты используют локальные HTTP-серверы и обходятся без ключей моделей. [Проверка флагов](../../ci/check-features.sh) собирает минимальный `ag2`, каждый пакет провайдера отдельно и `full`. Запускайте команды из корня репозитория. Эти настройки оставляют Cargo одно задание и выполняют тесты последовательно.
 
 ```sh
+export CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1
+rustup toolchain install 1.89.0 --profile minimal
 cargo fmt --all -- --check
-cargo clippy -j 1 --workspace --all-targets --all-features --locked -- -D warnings
-RUST_TEST_THREADS=1 cargo test -j 1 --workspace --all-features --locked
-cargo +1.89.0 check -j 1 --workspace --all-targets --all-features --locked
+bash ci/check-features.sh
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+cargo +1.89.0 check --locked --workspace --all-targets --all-features
 ```
 
-В Linux можно дополнительно ограничить весь процесс одним доступным логическим ядром и понизить приоритет. Здесь выбран CPU 0.
+В Linux можно выбрать одно доступное логическое ядро и понизить приоритет. Здесь выбран CPU 0.
 
 ```sh
 taskset -c 0 nice -n 19 ionice -c 3 env RUST_TEST_THREADS=1 TOKIO_WORKER_THREADS=1 cargo test -j 1 --workspace --all-features --locked
 ```
 
-Для дополнительных проверок используйте отдельный тестовый Redis и виртуальное окружение Python с `ag2==1.4.5`.
+Для интеграционных тестов в CI поднимается отдельный Redis 8. Локально укажите адрес одноразового тестового экземпляра. Следующая команда пишет данные в базу 15.
 
 ```sh
-AG2_TEST_REDIS_URL=redis://127.0.0.1:6379/15 RUST_TEST_THREADS=1 cargo test -j 1 -p ag2-redis --test redis -- --ignored
-CARGO_BUILD_JOBS=1 python3 tests/compatibility/compare.py
+AG2_TEST_REDIS_URL=redis://127.0.0.1:6379/15 RUST_TEST_THREADS=1 cargo test -j 1 --locked -p ag2-redis --test redis -- --ignored
 ```
 
-[Сравнение с Python](../../tests/compatibility/compare.py) проверяет диалог с вызовом инструмента, изоляцию, сериализацию и продолжение из событий Python. Границы проверки указаны в [статусе переноса](status.md).
-Для проверки MCP в обе стороны установите `ag2[mcp]==1.4.5` и запустите `CARGO_BUILD_JOBS=1 python3 tests/compatibility/compare_mcp.py`. Скрипт проверяет настоящий обмен по stdio с дочерними процессами Python и Rust.
+Для сравнения с Python AG2 1.4.5 установите [зафиксированные зависимости](../../tests/compatibility/requirements.txt) в отдельное окружение Python 3.13. Все три сценария работают без внешних моделей.
+
+```sh
+python3.13 -m venv target/compat-env
+target/compat-env/bin/python -m pip install -r tests/compatibility/requirements.txt
+export CARGO_BUILD_JOBS=1
+target/compat-env/bin/python tests/compatibility/compare.py
+target/compat-env/bin/python tests/compatibility/compare_mcp.py
+target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
+```
+
+[Основная проверка](../../tests/compatibility/compare.py) сопоставляет события, вызовы инструментов и продолжение из истории Python. [MCP](../../tests/compatibility/compare_mcp.py) проверяет обмен по stdio в обоих направлениях. [AG-UI](../../tests/compatibility/compare_ag_ui.py) сравнивает возможности и порядок событий с потоковой выдачей и без неё. Границы проверки указаны в [статусе переноса](status.md).
