@@ -17,6 +17,7 @@ pub(crate) struct AgentContext {
 pub(crate) struct Scope {
     pub container: Container,
     owned: bool,
+    pub plugins: Mutex<crate::PluginCleanup>,
     children: Mutex<Vec<Arc<Scope>>>,
     cleanup: OnceLock<Shared<BoxFuture<'static, ()>>>,
 }
@@ -29,6 +30,7 @@ impl Scope {
         Arc::new(Self {
             container,
             owned,
+            plugins: Default::default(),
             children: Mutex::default(),
             cleanup: OnceLock::new(),
         })
@@ -73,10 +75,12 @@ impl Scope {
             .get_or_init(|| {
                 let children = std::mem::take(&mut *children);
                 let container = self.container.clone();
+                let plugins = std::mem::take(&mut *self.plugins.lock().unwrap());
                 async move {
                     for child in children.into_iter().rev() {
                         child.cleanup().await;
                     }
+                    plugins.close().await;
                     container.close().await;
                 }
                 .boxed()

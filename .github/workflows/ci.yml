@@ -108,6 +108,8 @@ jobs:
         run: python tests/compatibility/compare_responses.py
       - name: Dynamic instructions and delegated variables
         run: python tests/compatibility/compare_context.py
+      - name: Invocation plugin isolation and tools
+        run: python tests/compatibility/compare_plugins.py
       - name: MCP stdio in both directions
         run: python tests/compatibility/compare_mcp.py
       - name: AG-UI capabilities and streams

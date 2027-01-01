@@ -36,6 +36,38 @@ The [delegation example](../../crates/ag2/examples/context.rs) changes `ctx.vari
 
 Each run starts with fresh bindings. Read final values through `reply.variables`. History omits variables and system instructions. Supply the desired options again when recovering. The prefixes `ag:` and `a2a:` are reserved. Build instructions and options from trusted data only. The model sees everything returned by the prompt callback.
 
+## Plugins
+
+Attach a plugin through `Agent::plugin` or enable it for one run with `RunOptions::plugin`. Return `Ok(None)` to skip a run. In the [example](../../crates/ag2/examples/plugins.rs), `lookup` is a function annotated with `#[tool]`.
+
+```rust
+use ag2::{Plugin, PluginSession, RunOptions};
+
+let inventory = Plugin::new("inventory", |ctx| async move {
+    if ctx.variables.get("catalog") != Some(true.into()) {
+        return Ok(None);
+    }
+    Ok(Some(PluginSession::new()
+        .prompt("Use inventory")
+        .dynamic_tools(|ctx| async move {
+            if ctx.variables.get("locked") == Some(true.into()) {
+                return Ok(vec![]);
+            }
+            Ok(vec![lookup.into()])
+        })
+        .on_close(|status| async move { println!("{status:?}"); })))
+});
+let agent = agent.plugin(inventory);
+let reply = agent.run("check")?
+    .options(RunOptions::new().variable("catalog", true))?
+    .result().await?;
+```
+
+- `PluginContext` exposes the current event, variables and Froodi Request services to trusted code. The `dynamic_tools` factory runs before each model request. Dispatch uses the exact catalog shown to the model. Variable changes during a batch take effect on the next request.
+- Local agent tools and explicitly registered client tools take priority. Next comes the first plugin offering an ordinary tool, then the first discovered catalog, including MCP. Mark remote tools with `.discovered()`. The `agent.tool_schemas()` method returns the static part.
+- Initializers run in registration order. Completion, failure, cancellation and interruption await the `on_close` handlers of successfully opened plugins in reverse order, after tools finish and before Request closes. For resources acquired before the initializer returns, use a Froodi service or a type with `Drop`.
+- Choose a stable public plugin name. History records that name, the schema, discovery and approval flags in `ag2_rs_plugins`. Supply per-run plugins again on recovery or approval. A mismatch stops the run before consuming approval. History omits callback code and variable values.
+
 ## Response schemas and transformations
 
 `response_schema::<T>()` sends the JSON schema as a native model option. For a provider that accepts instructions only, use `PromptedSchema::<T>::new()`. It appends the schema to the system message and leaves the request's `response_schema` empty. Use `.template("Return JSON matching {schema}")` for custom wording. Rust validates both modes during deserialization.
@@ -352,6 +384,7 @@ target/compat-env/bin/python tests/compatibility/compare_media.py
 target/compat-env/bin/python tests/compatibility/compare_usage.py
 target/compat-env/bin/python tests/compatibility/compare_responses.py
 target/compat-env/bin/python tests/compatibility/compare_context.py
+target/compat-env/bin/python tests/compatibility/compare_plugins.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

@@ -29,6 +29,7 @@ struct Declaration {
 #[derive(Default, Clone)]
 pub struct RunOptions {
     declarations: Vec<Declaration>,
+    plugins: Vec<crate::Plugin>,
     pub(crate) max_output_tokens: Option<u64>,
     prompt: Option<String>,
 }
@@ -36,6 +37,11 @@ pub struct RunOptions {
 impl RunOptions {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Append a run-scoped plugin after those installed at earlier levels.
+    pub fn plugin(mut self, plugin: crate::Plugin) -> Self {
+        self.plugins.push(plugin);
+        self
     }
     pub fn variable(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.declarations.push(Declaration {
@@ -69,6 +75,7 @@ impl RunOptions {
     }
     pub(crate) fn extend(&mut self, other: Self) {
         self.declarations.extend(other.declarations);
+        self.plugins.extend(other.plugins);
         if other.max_output_tokens.is_some() {
             self.max_output_tokens = other.max_output_tokens;
         }
@@ -112,6 +119,7 @@ impl RunOptions {
             }
         }
         Ok(RunContext {
+            plugins: self.plugins.clone(),
             variables: Variables(Arc::new(RwLock::new(bindings))),
             max_output_tokens: self.max_output_tokens,
             prompt: self.prompt.clone(),
@@ -184,6 +192,7 @@ impl Variables {
 }
 
 pub(crate) struct RunContext {
+    pub plugins: Vec<crate::Plugin>,
     pub variables: Variables,
     pub max_output_tokens: Option<u64>,
     pub prompt: Option<String>,

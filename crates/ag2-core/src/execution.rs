@@ -98,6 +98,14 @@ impl<D: Send + 'static> Turn<'_, D> {
             _=deadline=>Err(Error::Limit(Limit::Time)),
             r=self.drive(start,&request,&budget,output)=>r,
         };
+        request.plugins.lock().unwrap().outcome = match &result {
+            Ok(_) => PluginExit::Completed,
+            Err(Error::Cancelled) => PluginExit::Cancelled,
+            Err(Error::ApprovalRequired(_) | Error::ClientToolsRequired(_)) => {
+                PluginExit::Interrupted
+            }
+            Err(_) => PluginExit::Failed,
+        };
         request.close().await;
         result
     }
@@ -121,6 +129,8 @@ impl<D: Send + 'static> Turn<'_, D> {
         let cfg = &self.config;
         let mut errors = vec![];
         let mut events = self.history().await?;
+        let mut plugins =
+            ActivePlugins::open(cfg, self.id(), scope, &self.context, &start, &events).await?;
         match start {
             Start::Ask(text) => {
                 if text.0.is_empty() {
@@ -146,7 +156,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                     }
                     events = replay.into_events();
                 }
-                self.record(&mut events, vec![Event::request(text)]).await?;
+                self.record(&mut events, vec![plugins.input(text)]).await?;
             }
             start @ (Start::Resume(_) | Start::Recover) => {
                 let importing = matches!(start, Start::Resume(_));
@@ -161,7 +171,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                     events.clone()
                 };
                 let replay = Replay::try_from(source)?;
-                let needs_tools = match replay.point() {
+                let pending_round = match replay.point() {
                     ReplayPoint::Finished => {
                         return Err(Error::Config("no interrupted turn".into()));
                     }
@@ -182,21 +192,23 @@ impl<D: Send + 'static> Turn<'_, D> {
                                     .into(),
                             ));
                         }
+                        let round = plugins.round(cfg, scope, replay.events()).await?;
+                        round.verify(replay.events(), pending)?;
                         for call in pending {
-                            if !cfg.is_client_tool(&call.name) && !self.can_retry(call) {
+                            if !cfg.is_client_tool(&call.name) && !self.can_retry(call, &round) {
                                 return Err(Error::Unresolved(call.id.clone()));
                             }
                         }
-                        true
+                        Some(round)
                     }
-                    ReplayPoint::Model | ReplayPoint::FinalTool => false,
+                    ReplayPoint::Model | ReplayPoint::FinalTool => None,
                 };
                 if replay.events() != events {
                     cfg.history.replace(self.id(), replay.events()).await?;
                 }
                 events = replay.into_events();
-                if needs_tools {
-                    self.batch(&mut events, scope, budget, &mut errors, None, true)
+                if let Some(round) = pending_round {
+                    self.batch(&mut events, &round, budget, &mut errors, None, true)
                         .await?;
                 }
             }
@@ -222,12 +234,14 @@ impl<D: Send + 'static> Turn<'_, D> {
                 if outstanding(&events)? != pending.calls {
                     return Err(Error::Config("tool batch changed".into()));
                 }
+                let round = plugins.round(cfg, scope, &events).await?;
+                round.verify(&events, &pending.calls)?;
                 // The gate is local to this agent. Other workers can be
                 // approving the same batch through a shared history.
                 if !cfg.history.consume_approval(&pending).await? {
                     return Err(Error::Config("approval expired".into()));
                 }
-                self.batch(&mut events, scope, budget, &mut errors, Some(allow), false)
+                self.batch(&mut events, &round, budget, &mut errors, Some(allow), false)
                     .await?;
             }
             Start::ClientResults(results) => {
@@ -294,13 +308,13 @@ impl<D: Send + 'static> Turn<'_, D> {
                     }
                 }
             }
+            fragments.extend(plugins.prompts());
         }
         fragments.extend(output.system_prompt());
         let prompt = fragments.join("\n");
         if !prompt.is_empty() {
             messages.insert(0, Message::new(Role::System, prompt));
         }
-        let tools = cfg.tool_schemas();
         let schema = output.json_schema().cloned();
         loop {
             if let Some(batch) = crate::replay::trigger(&events)
@@ -321,9 +335,10 @@ impl<D: Send + 'static> Turn<'_, D> {
                     tool_errors: errors,
                 });
             }
+            let round = plugins.round(cfg, scope, &events).await?;
             let request = ModelRequest {
                 messages: messages.clone(),
-                tools: tools.clone(),
+                tools: round.schemas(),
                 response_schema: schema.clone(),
                 max_output_tokens: self.context.max_output_tokens,
             };
@@ -356,7 +371,8 @@ impl<D: Send + 'static> Turn<'_, D> {
                     "model text disagrees with output parts".into(),
                 ));
             }
-            let event = Event::response(&response);
+            let mut event = Event::response(&response);
+            round.bind(&mut event, &response.tool_calls);
             let mut batch = vec![event.clone()];
             if let Event::ModelResponse(v) = &event
                 && !response.tool_calls.is_empty()
@@ -398,7 +414,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                     tool_errors: errors,
                 });
             }
-            self.batch(&mut events, scope, budget, &mut errors, None, false)
+            self.batch(&mut events, &round, budget, &mut errors, None, false)
                 .await?;
             messages.extend(Event::messages(&events[previous..])?);
         }
@@ -412,14 +428,10 @@ impl<D: Send + 'static> Turn<'_, D> {
         }))
     }
 
-    fn can_retry(&self, call: &ToolCall) -> bool {
+    fn can_retry(&self, call: &ToolCall, round: &ToolRound<'_>) -> bool {
         match self.config.recovery {
             Recovery::Manual => false,
-            Recovery::IdempotentOnly => self
-                .config
-                .tools
-                .get(&call.name)
-                .is_some_and(|t| t.idempotent),
+            Recovery::IdempotentOnly => round.tools.get(&call.name).is_some_and(|t| t.idempotent),
             Recovery::RetryAll => true,
         }
     }
@@ -427,7 +439,7 @@ impl<D: Send + 'static> Turn<'_, D> {
     async fn batch(
         &self,
         events: &mut Vec<Event>,
-        scope: &Scope,
+        round: &ToolRound<'_>,
         budget: &Budget,
         errors: &mut Vec<Error>,
         approval: Option<bool>,
@@ -441,7 +453,7 @@ impl<D: Send + 'static> Turn<'_, D> {
             HashMap::new()
         };
         let gated = |c: &ToolCall| {
-            !completed.contains_key(&c.id) && cfg.tools.get(&c.name).is_some_and(|t| t.approval)
+            !completed.contains_key(&c.id) && round.tools.get(&c.name).is_some_and(|t| t.approval)
         };
         if approval.is_none() && cfg.approval.is_none() && calls.iter().any(gated) {
             let id = new_id();
@@ -478,7 +490,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                 !completed.contains_key(&call.id) && !cfg.is_client_tool(&call.name)
             })
             .map(|(i, call)| async move {
-                let (event, error) = self.run_tool(call, scope, budget, approval).await?;
+                let (event, error) = self.run_tool(call, round, budget, approval).await?;
                 Ok::<_, Error>((i, event, error))
             })
             .collect::<Vec<_>>();
@@ -508,11 +520,11 @@ impl<D: Send + 'static> Turn<'_, D> {
     async fn run_tool(
         &self,
         call: &ToolCall,
-        scope: &Scope,
+        round: &ToolRound<'_>,
         budget: &Budget,
         approval: Option<bool>,
     ) -> Result<(Event, Option<Error>), Error> {
-        let error = match self.invoke(call, scope, budget, approval).await {
+        let error = match self.invoke(call, round, budget, approval).await {
             Ok(value) => return Ok((Event::result(call, value), None)),
             Err(e) => e,
         };
@@ -544,12 +556,11 @@ impl<D: Send + 'static> Turn<'_, D> {
     async fn invoke(
         &self,
         call: &ToolCall,
-        scope: &Scope,
+        round: &ToolRound<'_>,
         budget: &Budget,
         approval: Option<bool>,
     ) -> Result<ToolResult, Error> {
-        let tool = self
-            .config
+        let tool = round
             .tools
             .get(&call.name)
             .ok_or_else(|| Error::Config(format!("unknown tool {}", call.name)))?;
@@ -568,7 +579,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                 return Ok(ToolResult::new("Tool call denied by user"));
             }
         }
-        let action = scope.child(DefaultScope::Action)?;
+        let action = round.scope.child(DefaultScope::Action)?;
         let context = Context {
             call_id: call.id.clone(),
             variables: self.context.variables.clone(),

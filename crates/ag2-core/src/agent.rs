@@ -101,8 +101,8 @@ impl Config {
     pub fn is_client_tool(&self, name: &str) -> bool {
         self.client_tools.contains_key(name) && !self.tools.contains_key(name)
     }
-    pub fn tool_schemas(&self) -> Vec<ToolSchema> {
-        self.tools
+    pub fn schemas_from(&self, tools: &BTreeMap<String, RegisteredTool>) -> Vec<ToolSchema> {
+        tools
             .values()
             .map(|t| t.schema.clone())
             .chain(
@@ -239,7 +239,7 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
         Ok(self)
     }
     pub fn tool_schemas(&self) -> Vec<ToolSchema> {
-        self.config.tool_schemas()
+        self.config.schemas_from(&self.config.tools)
     }
     pub fn response_schema<T: Output>(self) -> Agent<T, P> {
         self.response(ResponseSchema::<T>::new())
@@ -252,8 +252,15 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
             output: output.into(),
         }
     }
+    /// Attach an extension to each run. Its tools are resolved only at run time.
+    pub fn plugin(self, plugin: Plugin) -> Self {
+        self.options(RunOptions::new().plugin(plugin))
+    }
     pub fn tool(mut self, tool: impl Into<RegisteredTool>) -> Self {
-        tool.into().register(&mut self.config_mut().tools);
+        let tool = tool.into();
+        if !tool.discovered || !self.config.is_client_tool(&tool.schema.name) {
+            tool.register(&mut self.config_mut().tools);
+        }
         self
     }
     pub fn tools(self, tools: impl IntoIterator<Item = RegisteredTool>) -> Self {

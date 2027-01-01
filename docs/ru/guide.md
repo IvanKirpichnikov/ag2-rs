@@ -36,6 +36,38 @@ let next = reply.ask("Ciao").await?;
 
 Каждый запуск создаёт независимый набор значений. Итог доступен через `reply.variables`. История не хранит переменные или инструкции. При восстановлении передавайте нужные настройки заново. Префиксы `ag:` и `a2a:` зарезервированы. Создавайте инструкции и настройки только из доверенных данных. Всё, что возвращает обработчик подсказки, увидит модель.
 
+## Плагины
+
+Установите плагин на агенте через `Agent::plugin` или передайте его одной реплике через `RunOptions::plugin`. Возврат `Ok(None)` пропускает запуск. В [примере](../../crates/ag2/examples/plugins.rs) `lookup` — функция с `#[tool]`.
+
+```rust
+use ag2::{Plugin, PluginSession, RunOptions};
+
+let inventory = Plugin::new("inventory", |ctx| async move {
+    if ctx.variables.get("catalog") != Some(true.into()) {
+        return Ok(None);
+    }
+    Ok(Some(PluginSession::new()
+        .prompt("Use inventory")
+        .dynamic_tools(|ctx| async move {
+            if ctx.variables.get("locked") == Some(true.into()) {
+                return Ok(vec![]);
+            }
+            Ok(vec![lookup.into()])
+        })
+        .on_close(|status| async move { println!("{status:?}"); })))
+});
+let agent = agent.plugin(inventory);
+let reply = agent.run("check")?
+    .options(RunOptions::new().variable("catalog", true))?
+    .result().await?;
+```
+
+- `PluginContext` даёт доверенному коду доступ к текущему событию, переменным и сервисам Froodi Request. Фабрика `dynamic_tools` вызывается перед каждым запросом к модели. Исполнение использует тот же набор, который видела модель. Изменения переменных внутри пакета влияют на следующий запрос.
+- Локальные инструменты агента и зарегистрированные инструменты клиента имеют приоритет. Затем выбирается первый плагин с обычным инструментом, потом первый найденный каталог, включая MCP. Для удалённых инструментов укажите `.discovered()`. Метод `agent.tool_schemas()` возвращает статическую часть.
+- Инициализаторы вызываются в порядке регистрации. При завершении, ошибке, отмене или паузе все обработчики `on_close` успешно открытых плагинов завершаются в обратном порядке после инструментов и до закрытия Request. Ресурсы, нужные до возврата из инициализатора, помещайте в Froodi или используйте тип с `Drop`.
+- Выберите стабильное публичное имя плагина. История сохраняет имя, схему и признаки удалённого инструмента и подтверждения в `ag2_rs_plugins`. При восстановлении и подтверждении передайте разовый плагин снова. Несовпадение останавливает запуск до расходования подтверждения. Код обработчиков и переменные история не хранит.
+
 ## Схема и преобразование ответа
 
 `response_schema::<T>()` передаёт схему в параметры запроса модели. Если модель принимает только инструкции, выберите `PromptedSchema::<T>::new()`. Схема добавится в системное сообщение, а поле `response_schema` в запросе останется пустым. Для своей формулировки используйте `.template("Верни JSON по схеме {schema}")`. В обоих случаях Rust проверяет ответ при десериализации.
@@ -352,6 +384,7 @@ target/compat-env/bin/python tests/compatibility/compare_media.py
 target/compat-env/bin/python tests/compatibility/compare_usage.py
 target/compat-env/bin/python tests/compatibility/compare_responses.py
 target/compat-env/bin/python tests/compatibility/compare_context.py
+target/compat-env/bin/python tests/compatibility/compare_plugins.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

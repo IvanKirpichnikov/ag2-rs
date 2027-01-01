@@ -91,7 +91,7 @@ pub struct RegisteredTool {
     pub(crate) service: ToolService,
     pub(crate) idempotent: bool,
     pub(crate) approval: bool,
-    discovered: bool,
+    pub(crate) discovered: bool,
 }
 impl RegisteredTool {
     pub fn new<T: Tool>(tool: T) -> Self {
