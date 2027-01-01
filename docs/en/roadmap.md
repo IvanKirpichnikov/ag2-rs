@@ -2,7 +2,7 @@
 
 [Home](../../README.md) · [Guide](guide.md) · [Port status](status.md) · [Русский](../ru/roadmap.md)
 
-**81 issues** · [35 completed](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [46 open](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [24 ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
+**81 issues** · [36 completed](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [45 open](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [26 ready to start](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
 
 The goal is to port the public workflows and persistence formats of [the `ag2` package in AG2 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2). The Rust library runs without Python. Differential tests use Python as the reference. Compatibility with the older `autogen` API has not been assessed separately.
 
@@ -10,7 +10,7 @@ The initial assessment used [revision `941d1ef`](https://github.com/IvanKirpichn
 
 ## Where to start
 
-The next issues with no outstanding dependencies are #36, #37, #38. Check the acceptance criteria in each issue and attach the results.
+The next issues with no outstanding dependencies are #37, #38, #40. Check the acceptance criteria in each issue and attach the results.
 
 Stages group work by area. Open dependencies determine the order. When closing an issue, update both checklists and the `ready-for-agent` label on newly unblocked work. [GitHub](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5) has the current status.
 
@@ -19,11 +19,11 @@ Stages group work by area. Open dependencies determine the order. When closing a
 | [1. Core, tools and offline testing](#1-core-tools-and-offline-testing) | 12 | 0 | 0 |
 | [2. Model clients](#2-model-clients) | 11 | 0 | 0 |
 | [3. Storage, collaboration and initial integrations](#3-storage-collaboration-and-initial-integrations) | 8 | 0 | 0 |
-| [4. Compatibility and reproducible checks](#4-compatibility-and-reproducible-checks) | 4 | 2 | 2 |
+| [4. Compatibility and reproducible checks](#4-compatibility-and-reproducible-checks) | 5 | 1 | 1 |
 | [5. Agent configuration, memory and background tasks](#5-agent-configuration-memory-and-background-tasks) | 0 | 10 | 6 |
 | [6. Model capabilities and built-in tools](#6-model-capabilities-and-built-in-tools) | 0 | 9 | 6 |
 | [7. Remote agents and client interfaces](#7-remote-agents-and-client-interfaces) | 0 | 13 | 5 |
-| [8. Observability, evaluation and voice](#8-observability-evaluation-and-voice) | 0 | 9 | 4 |
+| [8. Observability, evaluation and voice](#8-observability-evaluation-and-voice) | 0 | 9 | 7 |
 | [9. Migration checks and release preparation](#9-migration-checks-and-release-preparation) | 0 | 3 | 1 |
 
 ## 1. Core, tools and offline testing
@@ -80,7 +80,7 @@ Start with checks on a clean machine and fixtures for the event format. Then exe
 - [x] [#33 Match lifecycle and error events with Python](https://github.com/IvanKirpichnikov/ag2-rs/issues/33)
 - [x] [#34 Resume interrupted conversations across Python and Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/34)
 - [x] [#35 Receive multimodal model output in full and as a stream](https://github.com/IvanKirpichnikov/ag2-rs/issues/35)
-- [ ] [#36 Report usage by model, conversation and child agent](https://github.com/IvanKirpichnikov/ag2-rs/issues/36)
+- [x] [#36 Report usage by model, conversation and child agent](https://github.com/IvanKirpichnikov/ag2-rs/issues/36)
 - [ ] [#37 Support PromptedSchema and custom response conversion](https://github.com/IvanKirpichnikov/ag2-rs/issues/37)
 
 ## 5. Agent configuration, memory and background tasks
@@ -134,11 +134,11 @@ Each client or server can be checked against its Python AG2 counterpart. Bidirec
 
 Recorded events and fixtures let developers reproduce failures, compare agent variants and test voice interactions without external API calls.
 
-- [ ] [#70 Watch events, repeated calls and token consumption](https://github.com/IvanKirpichnikov/ag2-rs/issues/70) · after #36
+- [ ] [#70 Watch events, repeated calls and token consumption](https://github.com/IvanKirpichnikov/ag2-rs/issues/70)
 - [ ] [#71 Control model retries and early termination through Tower](https://github.com/IvanKirpichnikov/ag2-rs/issues/71)
-- [ ] [#72 Export logs, metrics and OpenTelemetry traces](https://github.com/IvanKirpichnikov/ag2-rs/issues/72) · after #36
+- [ ] [#72 Export logs, metrics and OpenTelemetry traces](https://github.com/IvanKirpichnikov/ag2-rs/issues/72)
 - [ ] [#73 Apply TealTiger governance to tool calls and outputs](https://github.com/IvanKirpichnikov/ag2-rs/issues/73)
-- [ ] [#74 Run evaluation suites and compare agent results](https://github.com/IvanKirpichnikov/ag2-rs/issues/74) · after #36
+- [ ] [#74 Run evaluation suites and compare agent results](https://github.com/IvanKirpichnikov/ag2-rs/issues/74)
 - [ ] [#75 Evaluate pairs and attribute failures from traces](https://github.com/IvanKirpichnikov/ag2-rs/issues/75) · after #72, #74
 - [ ] [#76 Build a voice pipeline with speech recognition and synthesis](https://github.com/IvanKirpichnikov/ag2-rs/issues/76)
 - [ ] [#77 Run bidirectional LiveAgent audio sessions](https://github.com/IvanKirpichnikov/ag2-rs/issues/77)
