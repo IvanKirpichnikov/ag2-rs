@@ -183,7 +183,11 @@ pub(crate) fn trigger(events: &[Event]) -> Option<&Event> {
     events.iter().rev().find(|e| {
         !matches!(
             e,
-            Event::Observation(_) | Event::TextDelta(_) | Event::TextChunk(_) | Event::PartDelta(_)
+            Event::Usage(_)
+                | Event::Observation(_)
+                | Event::TextDelta(_)
+                | Event::TextChunk(_)
+                | Event::PartDelta(_)
         )
     })
 }
@@ -256,6 +260,9 @@ impl TryFrom<Vec<Event>> for Replay {
                         id: id.clone(),
                         calls: calls.clone(),
                     });
+                }
+                Event::Usage(_) => {
+                    event.usage_record()?;
                 }
                 Event::Unknown(v) => {
                     return Err(Error::UnsupportedEvent(v["__event__"].to_string()));

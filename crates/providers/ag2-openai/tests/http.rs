@@ -67,7 +67,9 @@ async fn chat_stream_reassembles_parallel_calls_and_trailing_usage() {
 
 data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"7}"}}]},"finish_reason":"tool_calls"}]}
 
-data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":5}}
+data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":0}}}
+
+data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":2}}}
 
 data: [DONE]
 
@@ -80,6 +82,9 @@ data: [DONE]
     let (request, result) = server.incremental(config).await;
     assert_eq!(request.body["stream_options"]["include_usage"], true);
     assert_eq!(result.usage.total(), 12);
+    assert_eq!(result.counters().thinking_tokens, Some(2));
+    assert_eq!(result.counters().cache_read_input_tokens, Some(0));
+    assert_eq!(result.counters().total_tokens, None);
     assert_eq!(result.tool_calls.len(), 2);
     assert_eq!(result.tool_calls[0].arguments, json!({"n":7}));
     assert_eq!(result.tool_calls[1].name, "moon");
@@ -144,7 +149,7 @@ data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":
 
 data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"}"}
 
-data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":2,"output_tokens":3},"output":[{"type":"message","content":[{"type":"output_text","text":"Hi 👋"}]}]}}
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":1,"cache_write_tokens_details":{"ttl_12h_tokens":1}},"output_tokens_details":{"reasoning_tokens":2}},"output":[{"type":"message","content":[{"type":"output_text","text":"Hi 👋"}]}]}}
 
 "#).await;
     let config = OpenAIResponsesConfig::new("mock")
@@ -154,6 +159,13 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
         .streaming(true);
     let (_, result) = server.incremental(config).await;
     assert_eq!(result.usage.total(), 5);
+    assert_eq!(
+        result.counters().cache_creation_extended_input_tokens,
+        Some(1)
+    );
+    assert_eq!(result.counters().cache_creation_input_tokens, Some(1));
+    assert_eq!(result.counters().thinking_tokens, Some(2));
+    assert_eq!(result.counters().total_tokens, Some(5));
     assert_eq!(result.tool_calls.len(), 1);
     assert_eq!(result.tool_calls[0].arguments, json!({}));
     assert_eq!(result.tool_calls[0].id, "c");

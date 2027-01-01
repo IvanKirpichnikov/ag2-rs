@@ -103,6 +103,7 @@ impl Provider for OllamaConfig {
         let mut events = config.send(builder, Framing::Ndjson).await?;
         let mut out = ModelResponse::default();
         out.metadata["provider"] = json!("ollama");
+        out.metadata["model"] = json!(config.model);
         while let Some(event) = events.next().await? {
             let message = &event["message"];
             if !message.is_object() && !(config.streaming && event["done"] == true) {
@@ -127,8 +128,14 @@ impl Provider for OllamaConfig {
                 out.metadata["model"] = model.clone();
             }
             if event["done"] == true || !config.streaming {
-                out.usage.input_tokens = event["prompt_eval_count"].as_u64().unwrap_or_default();
-                out.usage.output_tokens = event["eval_count"].as_u64().unwrap_or_default();
+                let prompt_tokens = event["prompt_eval_count"].as_u64();
+                let completion_tokens = event["eval_count"].as_u64();
+                out.set_usage(ag2_core::UsageDetails {
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens: ag2_core::UsageDetails::sum([prompt_tokens, completion_tokens]),
+                    ..Default::default()
+                });
                 out.metadata["finish_reason"] = event["done_reason"].clone();
                 return Ok(out);
             }

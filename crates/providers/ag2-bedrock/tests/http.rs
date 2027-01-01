@@ -72,6 +72,9 @@ async fn converse_encodes_media_groups_tool_results_and_counts_cache() {
     );
     assert_eq!(response.tool_calls[0].arguments, json!({"city":"Bali"}));
     assert_eq!(response.usage.total(), 23);
+    assert_eq!(response.counters().cache_creation_input_tokens, Some(2));
+    assert_eq!(response.counters().cache_read_input_tokens, Some(9));
+    assert_eq!(response.counters().total_tokens, Some(23));
     assert_eq!(response.content, "sunny");
     assert_eq!(response.parts, [Input::text("sun"), Input::text("ny")]);
 }

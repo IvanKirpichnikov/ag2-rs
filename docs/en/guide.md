@@ -10,6 +10,28 @@ By default `reply.content` is a `String`. Use `.response_schema::<Answer>()` on 
 
 In the [multiplication example](../../crates/ag2/examples/agent.rs) the model requests a tool call, receives the product and replies. The next turn returns a `u32`. For your own script, enable `testing` and use `ag2::testing::{Step, TestConfig}`. Each conversation starts at the beginning of the script. Use `.persistent()` to share one cursor. Inspect the requests received by the model via `.requests()`.
 
+## Token usage
+
+`reply.usage` provides the basic counters used for the current run's limits. `reply.usage_report` includes the individual calls made in this run, including those by child agents. Read the report from history to cover multiple turns.
+
+```rust
+let reply = chat.ask("Prepare a summary").await?;
+let turn = &reply.usage_report;
+let conversation = chat.usage_report().await?;
+for (model, usage) in &conversation.by_model {
+    println!("{model} {:?} {:?}", usage.prompt_tokens, usage.completion_tokens);
+}
+println!("{} calls", turn.records.len());
+```
+
+`UsageReport::from_events(&events)?` can combine transcripts. Each entry in `records` retains its original `event_id`, stage and available attribution. The `by_model`, `by_provider`, `by_kind`, `by_agent` and `by_conversation` maps include only known keys. The conversation ID identifies the source. A child's charge contributes to the parent's total under the same event ID.
+
+As in AG2, the report counts only `UsageEvent` records. It ignores duplicates, streaming chunks, response copies and details inside legacy `subtask` rollups. Older transcripts with only `ModelResponse` lack original accounting IDs. Inspect each response with `event.usage_details()?`.
+
+`UsageDetails` fields are optional. A sum remains `None` until a source reports a number. Rust preserves explicit zero even on an all-zero record, which Python skips. `total_tokens` is aggregated independently and can be partial. Input already includes cache reads and writes. Extended writes are a subset of cache writes. Output includes thinking tokens. A custom provider can set whole token counts using `ModelResponse::with_usage`.
+
+Run the [delegation example](../../crates/ag2/examples/usage.rs) with `cargo run -p ag2 --example usage` without API credentials. The [Python comparison](../../tests/compatibility/compare_usage.py) checks matching calls on AG2 1.4.5.
+
 ## Client tools
 
 Register schemas via `agent.client_tools([schema])?` and keep an explicit `agent.conversation()?`. On `Error::ClientToolsRequired(calls)`, forward those calls to the client. Local calls in the same batch have already completed. Submit the client responses with `conversation.client_results([(call.id, ToolResult::new("ok"))]).await?`. Include every pending ID in one batch. Duplicate submissions, missing answers and attempts to replace a local result fail.
@@ -276,6 +298,7 @@ target/compat-env/bin/python tests/compatibility/compare.py
 target/compat-env/bin/python tests/compatibility/compare_events.py
 target/compat-env/bin/python tests/compatibility/compare_replay.py
 target/compat-env/bin/python tests/compatibility/compare_media.py
+target/compat-env/bin/python tests/compatibility/compare_usage.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

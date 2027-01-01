@@ -64,3 +64,24 @@ data: [DONE]
     assert_eq!(result.tool_calls[0].arguments, json!({"city":"Madrid"}));
     assert_eq!(result.usage.total(), 5);
 }
+#[tokio::test]
+async fn reasoning_is_added_only_when_reported_outside_completion() {
+    for usage in [
+        json!({"prompt_tokens":7,"completion_tokens":3,"reasoning_tokens":2,"cached_prompt_text_tokens":1}),
+        json!({"prompt_tokens":7,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":2},"prompt_tokens_details":{"cached_tokens":1}}),
+    ] {
+        let server =
+            Server::json(json!({"choices":[{"message":{"content":"ok"}}],"usage":usage})).await;
+        let result = XAIConfig::new("mock")
+            .http_client(Server::client())
+            .api_key("abc")
+            .base_url(&server.url)
+            .complete(history(), DeltaSink::default())
+            .await
+            .unwrap();
+        server.finish().await;
+        assert_eq!(result.usage.total(), 12);
+        assert_eq!(result.counters().thinking_tokens, Some(2));
+        assert_eq!(result.counters().cache_read_input_tokens, Some(1));
+    }
+}

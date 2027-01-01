@@ -129,6 +129,9 @@ pub struct ModelResponse {
     pub parts: Vec<Input>,
     pub tool_calls: Vec<ToolCall>,
     pub usage: Usage,
+    /// Optional provider counters. Use set_usage to keep the basic counters in sync.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_details: Option<Box<crate::UsageDetails>>,
     pub metadata: Value,
 }
 

@@ -81,7 +81,7 @@ impl Provider for DashScopeConfig {
             let mut chunk = event["output"].take();
             chunk["id"] = event["request_id"].take();
             chunk["model"] = json!(self.0.model);
-            chunk["usage"] = json!({"prompt_tokens":event["usage"]["input_tokens"],"completion_tokens":event["usage"]["output_tokens"]});
+            chunk["usage"] = json!({"prompt_tokens":event["usage"]["input_tokens"],"completion_tokens":event["usage"]["output_tokens"],"total_tokens":event["usage"]["total_tokens"]});
             decoder.push(&chunk).await?;
         }
         decoder.finish(events.done)

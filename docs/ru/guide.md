@@ -10,6 +10,28 @@
 
 В [примере с умножением](../../crates/ag2/examples/agent.rs) модель запрашивает инструмент, получает число и отвечает. Следующая реплика возвращает `u32`. Для собственного сценария включите `testing` и используйте `ag2::testing::{Step, TestConfig}`. Каждый диалог читает сценарий с начала. Вызов `.persistent()` создаёт общий курсор. Метод `.requests()` возвращает запросы, которые получила модель.
 
+## Расход токенов
+
+`reply.usage` содержит два счётчика для ограничений текущего запуска. Подробный отчёт `reply.usage_report` включает все вызовы моделей этого запуска, в том числе у дочерних агентов. Для нескольких ходов прочитайте отчёт из истории.
+
+```rust
+let reply = chat.ask("Подготовь сводку").await?;
+let turn = &reply.usage_report;
+let conversation = chat.usage_report().await?;
+for (model, usage) in &conversation.by_model {
+    println!("{model} {:?} {:?}", usage.prompt_tokens, usage.completion_tokens);
+}
+println!("{} calls", turn.records.len());
+```
+
+`UsageReport::from_events(&events)?` принимает в том числе записи из нескольких диалогов. В `records` у каждого расхода есть исходный `event_id`, этап и доступные сведения об исполнителе. Сводки `by_model`, `by_provider`, `by_kind`, `by_agent` и `by_conversation` используют только известные ключи. Идентификатор диалога в событии указывает на источник. Запись дочернего агента входит в общий итог родителя с тем же `event_id`.
+
+Как в AG2, отчёт считает только `UsageEvent`. Дубликаты, фрагменты потока, копии в ответах и детали внутри старых сводок `subtask` не увеличивают итог. Старые истории с одними `ModelResponse` можно изучить по отдельности через `event.usage_details()?`. В них нет исходных идентификаторов расхода.
+
+Счётчики `UsageDetails` необязательны. При сложении отсутствующее поле остаётся `None`, пока хотя бы один источник не передаст число. Явный ноль сохраняется даже в записи с одними нулями. Python пропускает такие записи. `total_tokens` складывается отдельно и может быть неполным. Чтение и запись кеша уже входят во входные токены, длительное хранение входит в запись кеша, а рассуждения входят в выходные токены. Для своего провайдера передайте целые значения через `ModelResponse::with_usage`.
+
+[Пример делегирования](../../crates/ag2/examples/usage.rs) запускается без ключей командой `cargo run -p ag2 --example usage`. [Сравнение с Python](../../tests/compatibility/compare_usage.py) проверяет те же вызовы на AG2 1.4.5.
+
 ## Инструменты клиента
 
 Добавьте схемы через `agent.client_tools([schema])?` и сохраните `agent.conversation()?`. При `Error::ClientToolsRequired(calls)` передайте запросы клиенту. Локальные инструменты к этому моменту уже выполнились. После ответа клиента вызовите `conversation.client_results([(call.id, ToolResult::new("ok"))]).await?`. Передайте все ожидаемые идентификаторы одним списком. При повторной отправке, пропущенном вызове или попытке заменить серверный ответ агент вернёт ошибку.
@@ -276,6 +298,7 @@ target/compat-env/bin/python tests/compatibility/compare.py
 target/compat-env/bin/python tests/compatibility/compare_events.py
 target/compat-env/bin/python tests/compatibility/compare_replay.py
 target/compat-env/bin/python tests/compatibility/compare_media.py
+target/compat-env/bin/python tests/compatibility/compare_usage.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

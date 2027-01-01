@@ -8,7 +8,7 @@ async fn messages_replay_parallel_tool_results_and_signed_thinking() {
     let thinking = json!({"type":"thinking","thinking":"note","signature":"opaque"});
     let server = Server::json(json!({
         "content":[thinking,{"type":"tool_use","id":"new","name":"weather","input":{"city":"Rome"}}],
-        "stop_reason":"tool_use","usage":{"input_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":5,"output_tokens":4}
+        "stop_reason":"tool_use","usage":{"input_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":5,"output_tokens":4,"cache_creation":{"ephemeral_1h_input_tokens":2},"output_tokens_details":{"thinking_tokens":1}}
     })).await;
     let config = AnthropicConfig::new("mock")
         .http_client(Server::client())
@@ -51,6 +51,12 @@ async fn messages_replay_parallel_tool_results_and_signed_thinking() {
         }
     );
     assert_eq!(response.metadata["finish_reason"], "tool_use");
+    let usage = response.counters();
+    assert_eq!(usage.cache_read_input_tokens, Some(3));
+    assert_eq!(usage.cache_creation_input_tokens, Some(5));
+    assert_eq!(usage.cache_creation_extended_input_tokens, Some(2));
+    assert_eq!(usage.thinking_tokens, Some(1));
+    assert_eq!(usage.total_tokens, Some(14));
     let server =
         Server::json(json!({"content":[{"type":"text","text":"ra"},{"type":"text","text":"in"}]}))
             .await;

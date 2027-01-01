@@ -9,7 +9,7 @@ async fn function_signature_roundtrips_with_generated_id() {
         {"thought":true,"text":"hidden"},
         {"functionCall":{"name":"weather","args":{"city":"Rome"}},"thoughtSignature":"opaque"}
     ]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"toolUsePromptTokenCount":1,
-    "candidatesTokenCount":6,"thoughtsTokenCount":2}}))
+    "candidatesTokenCount":6,"thoughtsTokenCount":2,"cachedContentTokenCount":0,"totalTokenCount":13}}))
     .await;
     let config = GeminiConfig::new("models/mock")
         .http_client(Server::client())
@@ -56,6 +56,9 @@ async fn function_signature_roundtrips_with_generated_id() {
             output_tokens: 8
         }
     );
+    assert_eq!(response.counters().cache_read_input_tokens, Some(0));
+    assert_eq!(response.counters().thinking_tokens, Some(2));
+    assert_eq!(response.counters().total_tokens, Some(13));
     let id = response.tool_calls[0].id.clone();
     assert!(!id.is_empty());
     let server =

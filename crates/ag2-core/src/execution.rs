@@ -278,6 +278,7 @@ impl<D: Output> Turn<'_, D> {
                     body,
                     metadata,
                     usage: budget.usage(),
+                    usage_report: budget.report(),
                     conversation: self.conversation.clone(),
                     tool_errors: errors,
                 });
@@ -297,7 +298,11 @@ impl<D: Output> Turn<'_, D> {
                     stream: DeltaSink::for_stream(self.bus.clone(), self.id()),
                 })
                 .await?;
-            reservation.finish(response.usage)?;
+            let charged = reservation.finish(response.counters().basic());
+            if let Some(spend) = UsageRecord::for_model(&response) {
+                budget.record(spend).await?;
+            }
+            charged?;
             let mut ids = HashSet::new();
             if response
                 .tool_calls
@@ -341,6 +346,7 @@ impl<D: Output> Turn<'_, D> {
                     body: response.content,
                     metadata: response.metadata,
                     usage: budget.usage(),
+                    usage_report: budget.report(),
                     conversation: self.conversation.clone(),
                     tool_errors: errors,
                 });

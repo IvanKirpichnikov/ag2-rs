@@ -196,6 +196,7 @@ impl Provider for AnthropicConfig {
         let mut events = config.send(request, Framing::Sse).await?;
         let mut out = ModelResponse::default();
         out.metadata["provider"] = json!("anthropic");
+        out.metadata["model"] = json!(config.model);
         let mut blocks = BTreeMap::<u64, Block>::new();
         let mut usage = json!({});
         let mut done = false;
@@ -210,6 +211,12 @@ impl Provider for AnthropicConfig {
                 for (key, value) in fields {
                     if value.is_u64() {
                         usage[key] = value.clone();
+                    } else if let Some(nested) = value.as_object() {
+                        for (name, count) in nested {
+                            if count.is_u64() {
+                                usage[key][name] = count.clone();
+                            }
+                        }
                     }
                 }
             }
@@ -322,15 +329,24 @@ impl Provider for AnthropicConfig {
         if !thinking.is_empty() {
             out.metadata["anthropic_thinking"] = json!(thinking);
         }
-        out.usage.input_tokens = [
-            "input_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-        ]
-        .iter()
-        .filter_map(|&key| usage[key].as_u64())
-        .fold(0, u64::saturating_add);
-        out.usage.output_tokens = usage["output_tokens"].as_u64().unwrap_or_default();
+        let cache_read_input_tokens = usage["cache_read_input_tokens"].as_u64();
+        let cache_creation_input_tokens = usage["cache_creation_input_tokens"].as_u64();
+        let prompt_tokens = ag2_core::UsageDetails::sum([
+            usage["input_tokens"].as_u64(),
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+        ]);
+        let completion_tokens = usage["output_tokens"].as_u64();
+        out.set_usage(ag2_core::UsageDetails {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: ag2_core::UsageDetails::sum([prompt_tokens, completion_tokens]),
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+            cache_creation_extended_input_tokens:
+                usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64(),
+            thinking_tokens: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
+        });
         Ok(out)
     }
 }

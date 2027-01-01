@@ -1,4 +1,4 @@
-use crate::{Error, Limit, Usage};
+use crate::{Error, EventBus, History, Limit, Usage, UsageRecord, UsageReport};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -25,15 +25,27 @@ struct Counts {
     usage: Usage,
     reserved: u64,
 }
+pub(crate) struct UsageTarget {
+    pub id: String,
+    pub agent: String,
+    pub task: Option<String>,
+    pub bus: Arc<dyn EventBus>,
+    pub history: Arc<dyn History>,
+}
+
 struct Node {
+    target: UsageTarget,
+    report: Mutex<UsageReport>,
     limits: Limits,
     deadline: Option<Instant>,
     counts: Mutex<Counts>,
     exhausted: OnceLock<Limit>,
 }
 impl Node {
-    fn new(limits: Limits) -> Arc<Self> {
+    fn new(limits: Limits, target: UsageTarget) -> Arc<Self> {
         Arc::new(Self {
+            target,
+            report: Mutex::default(),
             deadline: limits.timeout.and_then(|d| Instant::now().checked_add(d)),
             limits,
             counts: Mutex::default(),
@@ -48,17 +60,17 @@ impl Node {
 #[derive(Clone)]
 pub(crate) struct Budget(Vec<Arc<Node>>);
 impl Budget {
-    pub fn new(limits: Limits) -> Self {
-        Self(vec![Node::new(limits)])
+    pub fn new(limits: Limits, target: UsageTarget) -> Self {
+        Self(vec![Node::new(limits, target)])
     }
-    pub fn child(&self, limits: Limits) -> Result<Self, Error> {
+    pub fn child(&self, limits: Limits, target: UsageTarget) -> Result<Self, Error> {
         for (i, node) in self.0.iter().enumerate() {
             if node.limits.max_depth.is_some_and(|n| self.0.len() - i > n) {
                 return Err(node.reject(Limit::Depth));
             }
         }
         let mut path = self.0.clone();
-        path.push(Node::new(limits));
+        path.push(Node::new(limits, target));
         Ok(Self(path))
     }
     /// An ancestor's refusal must propagate through all descendants. A
@@ -77,6 +89,41 @@ impl Budget {
     pub fn usage(&self) -> Usage {
         self.0.last().unwrap().counts.lock().unwrap().usage
     }
+    pub fn report(&self) -> UsageReport {
+        self.0.last().unwrap().report.lock().unwrap().clone()
+    }
+
+    /// Publish at the source and forward the same identity to each ancestor.
+    /// No lock is held while a storage or delivery backend is awaited.
+    pub async fn record(&self, mut record: UsageRecord) -> Result<(), Error> {
+        let source = &self.0.last().unwrap().target;
+        record.conversation_id = Some(source.id.clone());
+        record.agent_name = Some(source.agent.clone());
+        let mut failure = None;
+        for node in self.0.iter().rev() {
+            let dest = &node.target;
+            let event = record.event();
+            node.report.lock().unwrap().push(record.clone());
+            if let Err(e) = dest
+                .history
+                .append(&dest.id, std::slice::from_ref(&event))
+                .await
+            {
+                failure.get_or_insert(e);
+            } else if let Err(e) = dest.bus.publish(&dest.id, event).await {
+                failure.get_or_insert(e);
+            }
+            if let Some(task) = &dest.task {
+                record.task_id.get_or_insert_with(|| task.clone());
+                record.path.insert(0, task.clone());
+            }
+        }
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
     pub fn tools(&self, n: usize) -> Result<(), Error> {
         self.check()?;
         let mut counters = self

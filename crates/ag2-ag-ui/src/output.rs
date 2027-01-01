@@ -53,6 +53,7 @@ pub(super) struct Output {
     pub sender: Sender<Event>,
     pub usage: Vec<TokenUsage>,
     message: Option<String>,
+    charges: std::collections::HashSet<String>,
 }
 
 impl Output {
@@ -60,6 +61,7 @@ impl Output {
         Self {
             sender,
             message: None,
+            charges: Default::default(),
             usage: Vec::new(),
         }
     }
@@ -95,7 +97,18 @@ impl Output {
     }
 
     pub async fn forward(&mut self, event: AgentEvent) -> Result<(), ()> {
-        let usage = event.usage();
+        if let Some(record) = event.usage_record().map_err(|_| ())?
+            && self.charges.insert(record.event_id)
+        {
+            let usage = record.usage.basic();
+            self.usage.push(TokenUsage {
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                total_tokens: record.usage.total_tokens.unwrap_or_else(|| usage.total()),
+                provider: record.provider,
+                model: record.model,
+            });
+        }
         match event {
             AgentEvent::TextDelta(text) => self.delta(text).await?,
             AgentEvent::TextChunk(raw) => {
@@ -107,7 +120,7 @@ impl Output {
                     self.delta(text.into_owned()).await?;
                 }
             }
-            ref output @ AgentEvent::ModelResponse(ref response) => {
+            ref output @ AgentEvent::ModelResponse(_) => {
                 if self.message.is_none() {
                     let content =
                         ag2_core::ModelResponse::text_of(&output.output_parts().map_err(|_| ())?);
@@ -120,16 +133,6 @@ impl Output {
                     }
                 }
                 self.finish_message().await?;
-                let meta = &response["ag2_rs_metadata"];
-                if usage.total() != 0 {
-                    self.usage.push(TokenUsage {
-                        input_tokens: usage.input_tokens,
-                        output_tokens: usage.output_tokens,
-                        total_tokens: usage.total(),
-                        provider: meta["provider"].as_str().map(str::to_owned),
-                        model: meta["model"].as_str().map(str::to_owned),
-                    });
-                }
             }
             AgentEvent::ToolCall(call) => {
                 self.finish_message().await?;
@@ -162,5 +165,37 @@ impl Output {
             _ => {}
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ag2_core::{ModelResponse, UsageDetails, UsageRecord};
+    #[tokio::test]
+    async fn deduplicates_forwarded_charges_and_ignores_response_rollups() {
+        let (sender, _rx) = tokio::sync::mpsc::channel(8);
+        let mut output = Output::new(sender);
+        let counters = UsageDetails {
+            prompt_tokens: Some(3),
+            completion_tokens: Some(1),
+            total_tokens: Some(4),
+            ..Default::default()
+        };
+        let mut record = UsageRecord::new("model_call", counters);
+        record.provider = Some("test".into());
+        record.model = Some("child".into());
+        record.task_id = Some("delegation".into());
+        record.agent_name = Some("worker".into());
+        output.forward(record.event()).await.unwrap();
+        output.forward(record.event()).await.unwrap();
+        output
+            .forward(AgentEvent::response(
+                &ModelResponse::text("answer").with_usage(counters),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(output.usage.len(), 1);
+        assert_eq!(output.usage[0].model.as_deref(), Some("child"));
+        assert_eq!(output.usage[0].total_tokens, 4);
     }
 }

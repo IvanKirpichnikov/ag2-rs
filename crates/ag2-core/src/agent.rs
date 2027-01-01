@@ -388,7 +388,17 @@ impl<O: Output, P: Provider> Agent<O, P> {
                         text.push_str(context);
                     }
                     let parent = req.context.parent;
-                    let budget = req.context.budget.child(child.config.limits.clone())?;
+                    let stream_id = uuid::Uuid::new_v4();
+                    let budget = req.context.budget.child(
+                        child.config.limits.clone(),
+                        UsageTarget {
+                            id: stream_id.simple().to_string(),
+                            agent: child.name().into(),
+                            task: Some(req.context.call_id.clone()),
+                            bus: child.config.bus.clone(),
+                            history: child.config.history.clone(),
+                        },
+                    )?;
                     let mut config = (*child.config).clone();
                     if !matches!(config.inheritance, Inheritance::Independent) {
                         config.app = parent.app.clone();
@@ -397,7 +407,6 @@ impl<O: Output, P: Provider> Agent<O, P> {
                         Inheritance::SharedSession => parent.session,
                         _ => config.app.child(DefaultScope::Session)?,
                     };
-                    let stream_id = uuid::Uuid::new_v4();
                     let conversation = Conversation::<O> {
                         config: Arc::new(config),
                         session: Arc::new(Session {
@@ -461,6 +470,10 @@ impl<D: Output> Conversation<D> {
     pub async fn history(&self) -> Result<Vec<Event>, Error> {
         self.config.history.load(self.id()).await
     }
+    /// Source records from all turns in durable history, including descendants.
+    pub async fn usage_report(&self) -> Result<UsageReport, Error> {
+        UsageReport::from_events(&self.history().await?)
+    }
     pub async fn subscribe(
         &self,
         capacity: usize,
@@ -478,7 +491,16 @@ impl<D: Output> Conversation<D> {
         });
         let events = Arc::downgrade(&bus);
         let future = Box::pin(async move {
-            let budget = Budget::new(conversation.config.limits.clone());
+            let budget = Budget::new(
+                conversation.config.limits.clone(),
+                UsageTarget {
+                    id: conversation.id().into(),
+                    agent: conversation.config.name.clone(),
+                    task: None,
+                    bus: bus.clone(),
+                    history: conversation.config.history.clone(),
+                },
+            );
             let turn = Turn {
                 conversation: &conversation,
                 bus,
@@ -549,6 +571,8 @@ pub struct AgentReply<O = String, D = O> {
     /// Metadata from the final model response or the tool that finished the turn.
     pub metadata: Value,
     pub usage: Usage,
+    /// All calls in this run, including charges forwarded by child agents.
+    pub usage_report: UsageReport,
     pub conversation: Conversation<D>,
     pub tool_errors: Vec<Error>,
 }

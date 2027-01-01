@@ -176,11 +176,28 @@ pub(super) fn response(
         metadata: json!({"provider":"bedrock","model":config.model,"finish_reason":reason}),
         ..Default::default()
     };
-    let count = |key: &str| usage[key].as_u64().unwrap_or_default();
-    out.usage.input_tokens = count("inputTokens")
-        .saturating_add(count("cacheReadInputTokens"))
-        .saturating_add(count("cacheWriteInputTokens"));
-    out.usage.output_tokens = count("outputTokens");
+    let cache_read_input_tokens = usage["cacheReadInputTokens"].as_u64();
+    let cache_creation_input_tokens = usage["cacheWriteInputTokens"].as_u64();
+    let prompt_tokens = ag2_core::UsageDetails::sum([
+        usage["inputTokens"].as_u64(),
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+    ]);
+    let completion_tokens = usage["outputTokens"].as_u64();
+    let total_tokens = usage["totalTokens"]
+        .as_u64()
+        .max(ag2_core::UsageDetails::sum([
+            prompt_tokens,
+            completion_tokens,
+        ]));
+    out.set_usage(ag2_core::UsageDetails {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+        ..Default::default()
+    });
     let mut signed = false;
     for block in blocks {
         if let Some(text) = block["text"].as_str() {

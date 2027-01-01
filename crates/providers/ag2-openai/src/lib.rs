@@ -253,6 +253,7 @@ impl Provider for OpenAIResponsesConfig {
         let mut events = send(&self.0, request).await?;
         let mut out = ModelResponse::default();
         out.metadata["provider"] = json!("openai");
+        out.metadata["model"] = json!(self.0.model);
         let mut output = output::Output::default();
         let mut items = BTreeMap::<u64, Value>::new();
         let mut calls = BTreeMap::<u64, Function>::new();
@@ -315,8 +316,17 @@ impl Provider for OpenAIResponsesConfig {
         }
         metadata(&mut out, &final_response, &final_response["status"]);
         let usage = &final_response["usage"];
-        out.usage.input_tokens = usage["input_tokens"].as_u64().unwrap_or_default();
-        out.usage.output_tokens = usage["output_tokens"].as_u64().unwrap_or_default();
+        let input = &usage["input_tokens_details"];
+        out.set_usage(ag2_core::UsageDetails {
+            prompt_tokens: usage["input_tokens"].as_u64(),
+            completion_tokens: usage["output_tokens"].as_u64(),
+            total_tokens: usage["total_tokens"].as_u64(),
+            cache_read_input_tokens: input["cached_tokens"].as_u64(),
+            cache_creation_input_tokens: input["cache_write_tokens"].as_u64(),
+            cache_creation_extended_input_tokens:
+                input["cache_write_tokens_details"]["ttl_12h_tokens"].as_u64(),
+            thinking_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
+        });
         if let Some(output) = final_response["output"].as_array() {
             for (index, item) in output.iter().enumerate() {
                 if item["type"] == "function_call" {

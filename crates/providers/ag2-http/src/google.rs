@@ -240,6 +240,7 @@ pub async fn decode(
 ) -> Result<ModelResponse, Error> {
     let mut out = ModelResponse::default();
     out.metadata["provider"] = json!(provider);
+    out.metadata["model"] = json!(config.model);
     let mut received = false;
     let mut usage = json!({});
     while let Some(event) = events.next().await? {
@@ -299,10 +300,15 @@ pub async fn decode(
     if !received || (config.streaming && !events.done && out.metadata["finish_reason"].is_null()) {
         return Err(config.error("missing or incomplete candidate"));
     }
-    let count = |key: &str| usage[key].as_u64().unwrap_or_default();
-    out.usage.input_tokens =
-        count("promptTokenCount").saturating_add(count("toolUsePromptTokenCount"));
-    out.usage.output_tokens =
-        count("candidatesTokenCount").saturating_add(count("thoughtsTokenCount"));
+    let count = |key: &str| usage[key].as_u64();
+    let sum = ag2_core::UsageDetails::sum;
+    out.set_usage(ag2_core::UsageDetails {
+        prompt_tokens: sum([count("promptTokenCount"), count("toolUsePromptTokenCount")]),
+        completion_tokens: sum([count("candidatesTokenCount"), count("thoughtsTokenCount")]),
+        total_tokens: count("totalTokenCount"),
+        cache_read_input_tokens: count("cachedContentTokenCount"),
+        thinking_tokens: count("thoughtsTokenCount"),
+        ..Default::default()
+    });
     Ok(out)
 }

@@ -19,10 +19,7 @@ pub(crate) fn now() -> f64 {
 }
 
 pub(crate) fn usage_record(usage: Usage) -> Value {
-    json!({"__dataclass__":"ag2.events.types.Usage","data":{
-        "prompt_tokens":usage.input_tokens, "completion_tokens":usage.output_tokens, "total_tokens":usage.total(),
-        "cache_read_input_tokens":null, "cache_creation_input_tokens":null,
-        "cache_creation_extended_input_tokens":null, "thinking_tokens":null}})
+    crate::UsageDetails::from(usage).wire()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +41,8 @@ fn failure_kind(record: &Value) -> Option<ToolFailureKind> {
 pub enum Event {
     ModelRequest(Value),
     ModelResponse(Value),
+    /// A source-level accounting record. Never forwarded to the model.
+    Usage(Value),
     ToolCalls(Value),
     ToolCall(Value),
     ToolResult(Value),
@@ -67,6 +66,7 @@ impl TryFrom<Value> for Event {
         Ok(match kind {
             "ag2.events.input_events.ModelRequest" => Self::ModelRequest(v),
             "ag2.events.types.ModelResponse" => Self::ModelResponse(v),
+            "ag2.events.types.UsageEvent" => Self::Usage(v),
             "ag2.events.tool_events.ToolCallsEvent" => Self::ToolCalls(v),
             "ag2.events.tool_events.ToolCallEvent" => Self::ToolCall(v),
             "ag2.events.tool_events.ToolResultEvent"
@@ -117,6 +117,7 @@ impl From<Event> for Value {
         match event {
             Event::ModelRequest(v)
             | Event::ModelResponse(v)
+            | Event::Usage(v)
             | Event::ToolCalls(v)
             | Event::ToolCall(v)
             | Event::ToolResult(v)
@@ -179,9 +180,14 @@ impl Event {
         let (message, files) = output::encode(r);
         let mut v = json!({"__event__":"ag2.events.types.ModelResponse","created_at":now(),"message":message,
             "tool_calls":{"__event__":"ag2.events.tool_events.ToolCallsEvent","created_at":now(),"calls":calls},
-            "usage":usage_record(r.usage),
+            "usage":r.counters().wire(),
             "response_force":false,"files":files,"model":null,"provider":null,"finish_reason":null,"response_id":null});
         if !r.metadata.is_null() {
+            for field in ["provider", "model", "finish_reason", "response_id"] {
+                if r.metadata[field].is_string() {
+                    v[field] = r.metadata[field].clone();
+                }
+            }
             v["ag2_rs_metadata"] = r.metadata.clone();
         }
         Self::ModelResponse(v)
@@ -247,13 +253,14 @@ impl Event {
             .map(parse_call)
             .collect()
     }
+    /// Basic response counters. Use UsageReport to aggregate a transcript.
     pub fn usage(&self) -> Usage {
-        if let Self::ModelResponse(v) = self {
-            let d = &v["usage"]["data"];
-            Usage {
-                input_tokens: d["prompt_tokens"].as_u64().unwrap_or_default(),
-                output_tokens: d["completion_tokens"].as_u64().unwrap_or_default(),
-            }
+        if matches!(self, Self::ModelResponse(_)) {
+            self.usage_details()
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .basic()
         } else {
             Usage::default()
         }

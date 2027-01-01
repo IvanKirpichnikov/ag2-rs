@@ -147,10 +147,17 @@ impl Provider for TypeSafeConfig {
         let mut response = ModelResponse::text(questions.render(&result["answers"], threshold)?);
         response.metadata =
             json!({"provider":"typesafe","model":result["model"],"answers":result["answers"]});
-        response.usage.input_tokens = result["usage"]["input_tokens"].as_u64().unwrap_or_default();
-        response.usage.output_tokens = result["usage"]["output_tokens"]
-            .as_u64()
-            .unwrap_or_default();
+        if response.metadata["model"].is_null() {
+            response.metadata["model"] = json!(self.0.model);
+        }
+        let prompt_tokens = result["usage"]["input_tokens"].as_u64();
+        let completion_tokens = result["usage"]["output_tokens"].as_u64();
+        response.set_usage(ag2_core::UsageDetails {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: ag2_core::UsageDetails::sum([prompt_tokens, completion_tokens]),
+            ..Default::default()
+        });
         Ok(response)
     }
 }

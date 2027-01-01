@@ -7,6 +7,7 @@ mod input;
 mod model;
 mod replay;
 mod storage;
+mod usage;
 pub use event::*;
 pub use froodi;
 pub use input::*;
@@ -14,6 +15,7 @@ pub use model::*;
 pub use replay::*;
 pub use storage::*;
 pub use tower;
+pub use usage::*;
 
 mod tool;
 pub use tool::*;

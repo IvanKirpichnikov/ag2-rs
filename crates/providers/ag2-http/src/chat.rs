@@ -3,7 +3,9 @@
 use crate::{Framing, Settings, append, append_part, object_schema, tool_call, walk_schema};
 #[path = "chat_output.rs"]
 mod output;
-use ag2_core::{DeltaSink, Error, Input, Message, ModelRequest, ModelResponse, Role, ToolSchema};
+use ag2_core::{
+    DeltaSink, Error, Input, Message, ModelRequest, ModelResponse, Role, ToolSchema, UsageDetails,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,6 +112,8 @@ pub struct Decoder<'a> {
     config: &'a Settings,
     sink: DeltaSink,
     out: ModelResponse,
+    usage: UsageDetails,
+    separate_reasoning: bool,
     calls: BTreeMap<u64, Function>,
     served: BTreeSet<String>,
     audio: Option<output::Audio>,
@@ -122,9 +126,11 @@ impl<'a> Decoder<'a> {
             config,
             sink,
             out: ModelResponse {
-                metadata: json!({"provider":provider}),
+                metadata: json!({"provider":provider,"model":config.model}),
                 ..Default::default()
             },
+            usage: UsageDetails::default(),
+            separate_reasoning: false,
             calls: BTreeMap::new(),
             served: BTreeSet::new(),
             audio: None,
@@ -136,12 +142,33 @@ impl<'a> Decoder<'a> {
         let choices = event["choices"]
             .as_array()
             .ok_or_else(|| self.config.error("missing choices"))?;
-        let usage = &event["usage"];
-        if let Some(input) = usage["prompt_tokens"].as_u64() {
-            self.out.usage.input_tokens = input;
-        }
-        if let Some(output) = usage["completion_tokens"].as_u64() {
-            self.out.usage.output_tokens = output;
+        // Completion streams carry cumulative snapshots, sometimes followed
+        // by a usage-only chunk. Only the most recent value for each field wins.
+        if let Some(raw) = event.get("usage").filter(|v| v.is_object()) {
+            let u = &mut self.usage;
+            let prompt = &raw["prompt_tokens_details"];
+            let output = &raw["completion_tokens_details"];
+            u.prompt_tokens = raw["prompt_tokens"].as_u64().or(u.prompt_tokens);
+            u.completion_tokens = raw["completion_tokens"].as_u64().or(u.completion_tokens);
+            u.total_tokens = raw["total_tokens"].as_u64().or(u.total_tokens);
+            u.cache_read_input_tokens = prompt["cached_tokens"]
+                .as_u64()
+                .or_else(|| raw["cached_prompt_text_tokens"].as_u64())
+                .or(u.cache_read_input_tokens);
+            u.cache_creation_input_tokens = prompt["cache_write_tokens"]
+                .as_u64()
+                .or(u.cache_creation_input_tokens);
+            u.cache_creation_extended_input_tokens =
+                prompt["cache_write_tokens_details"]["ttl_12h_tokens"]
+                    .as_u64()
+                    .or(u.cache_creation_extended_input_tokens);
+            if output["reasoning_tokens"].is_u64() || raw["reasoning_tokens"].is_u64() {
+                self.separate_reasoning = !output["reasoning_tokens"].is_u64();
+            }
+            u.thinking_tokens = output["reasoning_tokens"]
+                .as_u64()
+                .or_else(|| raw["reasoning_tokens"].as_u64())
+                .or(u.thinking_tokens);
         }
         for (key, value) in [("model", &event["model"]), ("response_id", &event["id"])] {
             if !value.is_null() {
@@ -284,6 +311,18 @@ impl<'a> Decoder<'a> {
         if let Some(audio) = self.audio.take() {
             self.out.push_part(audio.finish(self.config)?);
         }
+        let counts = &mut self.usage;
+        if self.out.metadata["provider"] == "xai" && self.separate_reasoning {
+            counts.completion_tokens =
+                UsageDetails::sum([counts.completion_tokens, counts.thinking_tokens]);
+        }
+        let sum = UsageDetails::sum([counts.prompt_tokens, counts.completion_tokens]);
+        match self.out.metadata["provider"].as_str() {
+            Some("mistral" | "zai") => counts.total_tokens = counts.total_tokens.or(sum),
+            Some("dashscope") => counts.total_tokens = counts.total_tokens.max(sum),
+            _ => {}
+        }
+        self.out.set_usage(self.usage);
         self.out.tool_calls = self
             .calls
             .into_values()
