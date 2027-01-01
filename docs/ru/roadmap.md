@@ -2,7 +2,7 @@
 
 [Начало](../../README.ru.md) · [Руководство](guide.md) · [Статус переноса](status.md) · [English](../en/roadmap.md)
 
-**81 задача** · [Выполнено 33](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [Открыто 48](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [Можно начинать 26](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
+**81 задача** · [Выполнено 34](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aclosed) · [Открыто 47](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen) · [Можно начинать 25](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5+is%3Aopen+label%3Aready-for-agent)
 
 Цель — перенести публичные сценарии [пакета `ag2` версии 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2) и форматы сохранённых данных. Библиотека работает на Rust без Python. Эталонная реализация на Python нужна для сравнительных проверок. Совместимость с более ранним API `autogen` отдельно не оценивалась.
 
@@ -10,7 +10,7 @@
 
 ## С чего начать
 
-Ближайшие задачи без открытых зависимостей — #34, #35, #36. Для каждой проверьте критерии из описания и приложите результаты к задаче.
+Ближайшие задачи без открытых зависимостей — #35, #36, #37. Для каждой проверьте критерии из описания и приложите результаты к задаче.
 
 Этапы группируют задачи по области работы. Очерёдность определяют открытые зависимости. При завершении задачи обновляйте обе версии списка и метку `ready-for-agent` у разблокированных задач. Актуальные статусы доступны [в GitHub](https://github.com/IvanKirpichnikov/ag2-rs/issues?q=is%3Aissue+label%3Aport-1.4.5).
 
@@ -19,7 +19,7 @@
 | [1. Ядро, инструменты и проверки без ключей](#1-ядро-инструменты-и-проверки-без-ключей) | 12 | 0 | 0 |
 | [2. Базовые клиенты моделей](#2-базовые-клиенты-моделей) | 11 | 0 | 0 |
 | [3. Хранение, совместная работа и первые интеграции](#3-хранение-совместная-работа-и-первые-интеграции) | 8 | 0 | 0 |
-| [4. Совместимость и воспроизводимые проверки](#4-совместимость-и-воспроизводимые-проверки) | 2 | 4 | 4 |
+| [4. Совместимость и воспроизводимые проверки](#4-совместимость-и-воспроизводимые-проверки) | 3 | 3 | 3 |
 | [5. Сборка агентов, память и фоновые задачи](#5-сборка-агентов-память-и-фоновые-задачи) | 0 | 10 | 6 |
 | [6. Возможности моделей и готовые инструменты](#6-возможности-моделей-и-готовые-инструменты) | 0 | 9 | 6 |
 | [7. Удалённые агенты и интерфейсы клиентов](#7-удалённые-агенты-и-интерфейсы-клиентов) | 0 | 13 | 5 |
@@ -78,7 +78,7 @@
 
 - [x] [#32 Проверять сборку, тесты и Rust 1.89 в CI](https://github.com/IvanKirpichnikov/ag2-rs/issues/32)
 - [x] [#33 Сопоставить типизированные события жизненного цикла и ошибок с Python](https://github.com/IvanKirpichnikov/ag2-rs/issues/33)
-- [ ] [#34 Продолжать прерванные диалоги между Python и Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/34)
+- [x] [#34 Продолжать прерванные диалоги между Python и Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/34)
 - [ ] [#35 Получать мультимодальный ответ модели целиком и по частям](https://github.com/IvanKirpichnikov/ag2-rs/issues/35)
 - [ ] [#36 Собирать UsageReport по модели, диалогу и дочерним агентам](https://github.com/IvanKirpichnikov/ag2-rs/issues/36)
 - [ ] [#37 Поддержать PromptedSchema и пользовательское преобразование ответа](https://github.com/IvanKirpichnikov/ag2-rs/issues/37)
@@ -94,7 +94,7 @@
 - [ ] [#42 Вести Task с прогрессом, отменой и контрольными точками](https://github.com/IvanKirpichnikov/ag2-rs/issues/42)
 - [ ] [#43 Запускать дочерних агентов в фоне и получать их результат](https://github.com/IvanKirpichnikov/ag2-rs/issues/43) · после #42
 - [ ] [#44 Формировать контекст по политикам истории и токенов](https://github.com/IvanKirpichnikov/ag2-rs/issues/44)
-- [ ] [#45 Сжимать историю с возможностью безопасного продолжения](https://github.com/IvanKirpichnikov/ag2-rs/issues/45) · после #34, #44
+- [ ] [#45 Сжимать историю с возможностью безопасного продолжения](https://github.com/IvanKirpichnikov/ag2-rs/issues/45) · после #44
 - [ ] [#46 Добавить SQLite как хранилище знаний](https://github.com/IvanKirpichnikov/ag2-rs/issues/46)
 - [ ] [#47 Обновлять рабочую и эпизодическую память между диалогами](https://github.com/IvanKirpichnikov/ag2-rs/issues/47) · после #39, #44
 
@@ -149,5 +149,5 @@
 Перед выпуском нужна проверка установки в отдельном приложении и переноса на копии истории. Для реальных моделей результаты фиксируются отдельно по провайдерам. Публикация пакетов в crates.io требует отдельного решения.
 
 - [ ] [#79 Проверять провайдеров на реальных моделях по явному запросу](https://github.com/IvanKirpichnikov/ag2-rs/issues/79)
-- [ ] [#80 Проверить перенос приложения и истории по руководству Python → Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/80) · после #34, #40
+- [ ] [#80 Проверить перенос приложения и истории по руководству Python → Rust](https://github.com/IvanKirpichnikov/ag2-rs/issues/80) · после #40
 - [ ] [#81 Проверить установку пакетов и подготовить отчёт о совместимости](https://github.com/IvanKirpichnikov/ag2-rs/issues/81) · после #80
