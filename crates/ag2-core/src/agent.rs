@@ -138,6 +138,7 @@ pub(crate) struct Session {
     pub stream_id: uuid::Uuid,
     pub scope: Arc<Scope>,
     pub gate: AsyncMutex<()>,
+    pub background: crate::background::Workers,
 }
 /// Agents are immutable recipes for independently scoped conversations.
 pub struct Agent<O = String, P = DynProvider> {
@@ -374,6 +375,9 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
         if id.is_empty() {
             return Err(Error::Config("empty conversation id".into()));
         }
+        if id.starts_with(crate::background::PREFIX) {
+            return Err(Error::Config("reserved background history id".into()));
+        }
         let mut sessions = self.config.sessions.lock().unwrap();
         sessions.retain(|_, s| s.strong_count() > 0);
         let session = if let Some(session) = sessions.get(&id).and_then(Weak::upgrade) {
@@ -384,6 +388,7 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
                 id: id.clone(),
                 scope: self.config.app.child(DefaultScope::Session)?,
                 gate: Default::default(),
+                background: Default::default(),
             });
             sessions.insert(id, Arc::downgrade(&session));
             session
@@ -433,9 +438,22 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
             .await
     }
     pub fn as_tool(&self, description: impl Into<String>) -> RegisteredTool {
+        self.delegation(description, false)
+    }
+    /// Return a task ID immediately and queue the outcome for the next parent
+    /// model request. Use the parent Conversation to inspect or stop the task.
+    pub fn as_background_tool(&self, description: impl Into<String>) -> RegisteredTool {
+        self.delegation(description, true)
+    }
+    fn delegation(&self, description: impl Into<String>, background: bool) -> RegisteredTool {
         let child = self.clone();
+        let prefix = if background {
+            "background_task"
+        } else {
+            "task"
+        };
         let schema = ToolSchema {
-            name: format!("task_{}", self.name()),
+            name: format!("{prefix}_{}", self.name()),
             description: description.into(),
             parameters: json!({"type":"object","properties":{"objective":{"type":"string"},"context":{"type":"string"}},"required":["objective"],"additionalProperties":false}),
             output_schema: Some(json!({"type":"string"})),
@@ -446,32 +464,53 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
                 let child = child.clone();
                 async move {
                     let args = req.call.arguments;
-                    let mut text = args["objective"]
+                    let objective = args["objective"]
                         .as_str()
-                        .ok_or_else(|| Error::Config("missing objective".into()))?
-                        .to_owned();
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| Error::Config("missing objective".into()))?;
+                    let mut text = objective.to_owned();
                     if let Some(context) = args["context"].as_str() {
                         text.push('\n');
                         text.push_str(context);
                     }
-                    let parent = req.context.parent;
+                    let ctx = req.context;
                     let stream_id = uuid::Uuid::new_v4();
-                    let budget = req.context.budget.child(
-                        child.config.limits.clone(),
+                    let mut config = (*child.config).clone();
+                    if !matches!(config.inheritance, Inheritance::Independent) {
+                        config.app = ctx.parent.config.app.clone();
+                    }
+                    let context = config.options.resolve(Some(&ctx.variables))?;
+                    let route = if background {
+                        let mut spec = TaskSpec::new(objective);
+                        spec.capability = config.capability.clone();
+                        let builder = match &ctx.task {
+                            Some(parent) => parent.child(spec),
+                            None => Task::builder(&ctx.conversation_id, spec),
+                        };
+                        let task = builder.parent_tool_call(&ctx.call_id).build();
+                        let route = crate::background::Route::new(&ctx, &config, &task);
+                        config.history = Arc::new(MemoryHistory::default());
+                        config.bus = route.clone();
+                        Some((route, task))
+                    } else {
+                        None
+                    };
+                    let budget = ctx.budget.child(
+                        config.limits.clone(),
                         UsageTarget {
                             id: stream_id.simple().to_string(),
                             agent: child.name().into(),
-                            task: Some(req.context.call_id.clone()),
-                            bus: child.config.bus.clone(),
-                            history: child.config.history.clone(),
+                            task: Some(route.as_ref().map_or_else(
+                                || ctx.call_id.clone(),
+                                |(_, task)| task.id().to_owned(),
+                            )),
+                            bus: Arc::downgrade(&config.bus),
+                            history: config.history.clone(),
+                            background,
                         },
                     )?;
-                    let mut config = (*child.config).clone();
-                    if !matches!(config.inheritance, Inheritance::Independent) {
-                        config.app = parent.app.clone();
-                    }
                     let scope = match config.inheritance {
-                        Inheritance::SharedSession => parent.session,
+                        Inheritance::SharedSession => ctx.parent.session.scope.clone(),
                         _ => config.app.child(DefaultScope::Session)?,
                     };
                     let conversation = Conversation::<O> {
@@ -481,23 +520,29 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
                             stream_id,
                             scope,
                             gate: Default::default(),
+                            background: Default::default(),
                         }),
                         output: child.output.clone(),
                     };
+                    if let Some((route, task)) = route {
+                        let id = route
+                            .launch(conversation, task, text, budget, context)
+                            .await?;
+                        let mut receipt = ToolResult::new(format!("Background task started: {id}"));
+                        receipt
+                            .metadata
+                            .insert("ag2_rs_background_id".into(), Value::String(id));
+                        return Ok(receipt);
+                    }
+                    let task = conversation
+                        .config
+                        .task(ctx.task.as_ref().map(|t| (t, ctx.call_id.as_str())));
                     let turn = Turn {
                         conversation: &conversation,
                         bus: conversation.config.bus.clone(),
-                        owner: Some(&req.context.scope),
-                        task: conversation.config.task(
-                            req.context
-                                .task
-                                .as_ref()
-                                .map(|task| (task, req.context.call_id.as_str())),
-                        ),
-                        context: conversation
-                            .config
-                            .options
-                            .resolve(Some(&req.context.variables))?,
+                        owner: Some(&ctx.scope),
+                        task,
+                        context,
                     };
                     let reply = turn
                         .execute(
@@ -507,10 +552,8 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
                             &conversation.output,
                         )
                         .await;
-                    if !matches!(conversation.config.inheritance, Inheritance::SharedSession) {
-                        conversation.close().await;
-                    }
-                    Ok(Value::String(reply?.body))
+                    conversation.close_child().await;
+                    Ok(ToolResult::new(reply?.body))
                 }
             }),
         )
@@ -523,7 +566,7 @@ pub(crate) fn new_id() -> String {
 pub struct Conversation<D = String> {
     pub(crate) config: Arc<Config>,
     pub(crate) session: Arc<Session>,
-    output: ResponseSchema<D>,
+    pub(crate) output: ResponseSchema<D>,
 }
 impl<D> Clone for Conversation<D> {
     fn clone(&self) -> Self {
@@ -562,14 +605,27 @@ impl<D: Send + 'static> Conversation<D> {
     }
     pub async fn close(&self) {
         let _guard = self.session.gate.lock().await;
+        self.session.background.stop().await;
         self.session.scope.close().await;
+    }
+    pub(crate) async fn close_child(&self) {
+        self.session.background.stop().await;
+        if !matches!(self.config.inheritance, Inheritance::SharedSession) {
+            self.session.scope.close().await;
+        }
     }
     pub async fn history(&self) -> Result<Vec<Event>, Error> {
         self.config.history.load(self.id()).await
     }
     /// Source records from all turns in durable history, including descendants.
     pub async fn usage_report(&self) -> Result<UsageReport, Error> {
-        UsageReport::from_events(&self.history().await?)
+        let events = self.history().await?;
+        let journal = if crate::background::receipts(&events).next().is_some() {
+            self.journal().await?
+        } else {
+            vec![]
+        };
+        UsageReport::from_events(events.iter().chain(&journal))
     }
     pub async fn subscribe(
         &self,
@@ -823,13 +879,15 @@ impl<O: Send + 'static, D: Send + 'static> AgentRun<O, D> {
                 let mut defaults = conversation.config.options.clone();
                 defaults.extend(options);
                 let context = defaults.resolve(None)?;
+                let bus: Arc<dyn EventBus> = bus;
                 let budget = Budget::new(
                     conversation.config.limits.clone(),
                     UsageTarget {
                         id: conversation.id().into(),
                         agent: conversation.config.name.clone(),
                         task: None,
-                        bus: bus.clone(),
+                        bus: Arc::downgrade(&bus),
+                        background: false,
                         history: conversation.config.history.clone(),
                     },
                 );

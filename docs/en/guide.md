@@ -407,6 +407,42 @@ let state = next.run(|t| async move { Ok(t.resumed_state()) }).await?;
 - `task.cancel()` requests cancellation, `task.expire()` signals early expiry and `.ttl(duration)` on the builder sets a deadline. Use `metadata()` to read state and `terminal()` to retrieve the final observation. The local channel retains 64 events. A slow reader can receive `Lagged` and still access the outcome.
 - The task description, progress and returned result are public to observers. Keep secrets out of the return value of `run`. Resumption passes stored state to a fresh operation. The application decides how to continue from it.
 
+## Background agents
+
+Register `worker.as_background_tool("Search the catalogue")`.
+The `background_task_worker` tool accepts an `objective` and optional `context`.
+It immediately returns `Background task started: <id>`. The next model request
+includes any available outcomes. Between turns they wait for the next `ask`
+and precede the new input. A completion alone never invokes the parent model.
+
+```rust
+let jobs = chat.background_tasks().await?;
+for job in jobs {
+    if job.live && job.objective == "Find X" {
+        chat.cancel_background(&job.task_id).await?;
+    } else if job.live || job.state.is_terminal() {
+        let outcome = chat.wait_background(&job.task_id).await?;
+        println!("{:?} {:?}", outcome.state, outcome.result);
+    }
+}
+```
+
+- `chat.background(id)` reads status and progress. `chat.background_events(id)`
+  returns only the events of that job. Call `chat.subscribe` before starting
+  work. `Observation::Child` carries the task ID, path and `source_event()`.
+  Streaming chunks arrive as live-only `TransientChild` events.
+- The parent history stores a separate journal under the reserved prefix
+  `ag2-rs.background.`. Protect it like the main transcript. After reopening
+  a conversation, `Running` with `live == false` means this process has no
+  worker handle. Reading the journal never retries actions. In a server,
+  authorize access to the conversation ID before opening it.
+- Workers share ancestor limits, parent task deadlines and the configured
+  `Inheritance` policy. Read late charges with `chat.usage_report()`.
+  `chat.close()` cancels active workers and waits for Froodi cleanup.
+
+Run the [two-search example](../../crates/ag2/examples/background.rs) with
+`cargo run -p ag2 --example background`.
+
 ## Run and delegation events
 
 Enable `.capability("research")` and subscribe to the `AgentRun` before starting. The stream delivers `Event::Observation` with `TaskStarted`, the conversation events and a terminal observation. Calls without `capability` or `with_task` retain the original stream. Rust publishes these observations to the event bus. Save them separately for durable auditing. They stay out of conversation history and model requests.
@@ -465,6 +501,7 @@ target/compat-env/bin/python tests/compatibility/compare_plugins.py
 target/compat-env/bin/python tests/compatibility/compare_spec.py
 target/compat-env/bin/python tests/compatibility/compare_human.py
 target/compat-env/bin/python tests/compatibility/compare_tasks.py
+target/compat-env/bin/python tests/compatibility/compare_background.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

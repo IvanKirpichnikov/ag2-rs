@@ -38,6 +38,8 @@ mod budget;
 mod scope;
 pub use budget::*;
 use scope::*;
+mod background;
+pub use background::BackgroundTask;
 mod agent;
 pub use agent::*;
 mod execution;

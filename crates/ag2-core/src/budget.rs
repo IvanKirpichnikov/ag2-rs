@@ -29,7 +29,8 @@ pub(crate) struct UsageTarget {
     pub id: String,
     pub agent: String,
     pub task: Option<String>,
-    pub bus: Arc<dyn EventBus>,
+    pub bus: std::sync::Weak<dyn EventBus>,
+    pub background: bool,
     pub history: Arc<dyn History>,
 }
 
@@ -100,18 +101,26 @@ impl Budget {
         record.conversation_id = Some(source.id.clone());
         record.agent_name = Some(source.agent.clone());
         let mut failure = None;
+        let mut forward = true;
         for node in self.0.iter().rev() {
             let dest = &node.target;
-            let event = record.event();
             node.report.lock().unwrap().push(record.clone());
-            if let Err(e) = dest
-                .history
-                .append(&dest.id, std::slice::from_ref(&event))
-                .await
-            {
-                failure.get_or_insert(e);
-            } else if let Err(e) = dest.bus.publish(&dest.id, event).await {
-                failure.get_or_insert(e);
+            // Detached work shares reservations and counters. Its own journal
+            // remains writable even if the parent is now awaiting approval.
+            if forward {
+                forward = !dest.background;
+                let event = record.event();
+                if let Err(e) = dest
+                    .history
+                    .append(&dest.id, std::slice::from_ref(&event))
+                    .await
+                {
+                    failure.get_or_insert(e);
+                } else if let Some(bus) = dest.bus.upgrade()
+                    && let Err(e) = bus.publish(&dest.id, event).await
+                {
+                    failure.get_or_insert(e);
+                }
             }
             if let Some(task) = &dest.task {
                 record.task_id.get_or_insert_with(|| task.clone());

@@ -185,6 +185,9 @@ impl TaskInfo {
             return Observation::TaskExpired(self);
         }
         let message = match error {
+            _ if crate::human::input_failure(error).is_some() => {
+                "Required human input was unavailable."
+            }
             Error::Provider(_) => "Model request failed",
             Error::Limit(_) => "Run limit reached",
             _ => "Agent run failed",

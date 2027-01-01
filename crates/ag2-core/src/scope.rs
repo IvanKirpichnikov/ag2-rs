@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone)]
 pub(crate) struct AgentContext {
-    pub session: Arc<Scope>,
-    pub app: Arc<Scope>,
+    pub session: Arc<crate::agent::Session>,
+    pub config: Arc<crate::agent::Config>,
 }
 pub(crate) struct Scope {
     pub container: Container,

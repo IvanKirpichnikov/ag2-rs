@@ -64,7 +64,8 @@ impl TryFrom<Value> for Event {
     fn try_from(v: Value) -> Result<Self, String> {
         let kind = v["__event__"].as_str().ok_or("missing __event__ tag")?;
         Ok(match kind {
-            "ag2.events.input_events.ModelRequest" => Self::ModelRequest(v),
+            "ag2.events.input_events.ModelRequest"
+            | "ag2.events.input_events.DrainedModelRequest" => Self::ModelRequest(v),
             "ag2.events.types.ModelResponse" => Self::ModelResponse(v),
             "ag2.events.types.UsageEvent" => Self::Usage(v),
             "ag2.events.tool_events.ToolCallsEvent" => Self::ToolCalls(v),

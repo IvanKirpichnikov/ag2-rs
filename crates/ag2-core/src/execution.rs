@@ -76,7 +76,7 @@ impl<D: Send + 'static> Turn<'_, D> {
         result
     }
 
-    async fn execute_scoped<O: Send + 'static>(
+    pub(crate) async fn execute_scoped<O: Send + 'static>(
         &self,
         start: Start,
         budget: Budget,
@@ -143,6 +143,14 @@ impl<D: Send + 'static> Turn<'_, D> {
         let cfg = &self.config;
         let mut errors = vec![];
         let mut events = self.history().await?;
+        let mut start = start;
+        let mut inbox = crate::background::Inbox::default();
+        if let Start::Ask(prompt) = &mut start
+            && !prompt.0.is_empty()
+        {
+            inbox = self.background_inbox(&events).await?;
+            inbox.prepend(prompt);
+        }
         let mut plugins =
             ActivePlugins::open(cfg, self.id(), scope, &self.context, &start, &events).await?;
         match start {
@@ -170,7 +178,8 @@ impl<D: Send + 'static> Turn<'_, D> {
                     }
                     events = replay.into_events();
                 }
-                self.record(&mut events, vec![plugins.input(text)]).await?;
+                self.record(&mut events, vec![inbox.mark(plugins.input(text))])
+                    .await?;
             }
             start @ (Start::Resume(_) | Start::Recover) => {
                 let importing = matches!(start, Start::Resume(_));
@@ -346,6 +355,10 @@ impl<D: Send + 'static> Turn<'_, D> {
                     conversation: self.conversation.clone(),
                     tool_errors: errors,
                 });
+            }
+            if let Some(request) = self.background_inbox(&events).await?.drain() {
+                messages.extend(Event::messages(std::slice::from_ref(&request))?);
+                self.record(&mut events, vec![request]).await?;
             }
             let round = plugins.round(cfg, scope, &events).await?;
             let request = ModelRequest {
@@ -610,8 +623,8 @@ impl<D: Send + 'static> Turn<'_, D> {
             scope: action.clone(),
             budget: budget.clone(),
             parent: AgentContext {
-                session: self.session.scope.clone(),
-                app: self.config.app.clone(),
+                session: self.session.clone(),
+                config: self.config.clone(),
             },
         };
         let result = tool

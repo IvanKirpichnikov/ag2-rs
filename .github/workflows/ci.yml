@@ -116,6 +116,8 @@ jobs:
         run: python tests/compatibility/compare_human.py
       - name: Standalone tasks, progress and resumption
         run: python tests/compatibility/compare_tasks.py
+      - name: Background task receipt and next-turn outcome
+        run: python tests/compatibility/compare_background.py
       - name: MCP stdio in both directions
         run: python tests/compatibility/compare_mcp.py
       - name: AG-UI capabilities and streams

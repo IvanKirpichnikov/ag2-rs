@@ -407,6 +407,43 @@ let state = next.run(|t| async move { Ok(t.resumed_state()) }).await?;
 - `task.cancel()` запрашивает отмену, `task.expire()` завершает срок досрочно. Для автоматического истечения укажите `.ttl(duration)` в конструкторе. Состояние доступно через `metadata()`, результат завершения через `terminal()`. Локальный канал хранит последние 64 события. Медленный подписчик может получить `Lagged`, итог остаётся доступен владельцу.
 - Описание задачи, прогресс и возвращённый результат видны наблюдателям. Не возвращайте секретные данные из `run`. Возобновление передаёт сохранённое состояние новой операции. Приложение определяет, с какого шага продолжить.
 
+## Фоновые агенты
+
+Зарегистрируйте `worker.as_background_tool("Поиск по каталогу")`. Вызов
+`background_task_worker` принимает `objective` и необязательный `context`.
+Родитель сразу получает строку `Background task started: <id>`. Готовые
+результаты попадают в следующий запрос модели. Между репликами они ждут
+следующего `ask` и идут перед новым вводом. Без запроса модель не запускается.
+
+```rust
+let jobs = chat.background_tasks().await?;
+for job in jobs {
+    if job.live && job.objective == "Find X" {
+        chat.cancel_background(&job.task_id).await?;
+    } else if job.live || job.state.is_terminal() {
+        let outcome = chat.wait_background(&job.task_id).await?;
+        println!("{:?} {:?}", outcome.state, outcome.result);
+    }
+}
+```
+
+- `chat.background(id)` читает состояние и прогресс, `chat.background_events(id)`
+  возвращает события только этой задачи. Подписывайтесь на `chat.subscribe` до
+  запуска. В `Observation::Child` есть ID, путь и `source_event()`. Потоковые
+  фрагменты приходят как `TransientChild` только вживую.
+- История родителя хранит журнал дочерних задач под отдельным ключом с
+  зарезервированным префиксом `ag2-rs.background.`. Защищайте его так же, как
+  основной диалог. При открытии сохранённого диалога `Running` с `live == false`
+  означает, что этот процесс не управляет исполнителем. Чтение журнала
+  не запускает действия повторно. Для серверного приложения проверяйте права
+  пользователя на ID диалога до его открытия.
+- Действуют общие лимиты, срок задачи родителя и режим `Inheritance`.
+  Расход после ответа доступен через `chat.usage_report()`. Метод `chat.close()`
+  отменяет активные задачи и дожидается очистки ресурсов Froodi.
+
+[Пример с двумя поисками](../../crates/ag2/examples/background.rs) запускается
+командой `cargo run -p ag2 --example background`.
+
 ## События запуска и делегирования
 
 Включите `.capability("research")` и подпишитесь на `AgentRun` перед запуском. Получатель увидит `Event::Observation` с `TaskStarted`, затем события диалога и итог. Для вызовов без `capability` и `with_task` состав потока прежний. Rust публикует эти наблюдения в шине. Для долговременного аудита сохраните их отдельно. История диалога и запрос к модели их не включают.
@@ -465,6 +502,7 @@ target/compat-env/bin/python tests/compatibility/compare_plugins.py
 target/compat-env/bin/python tests/compatibility/compare_spec.py
 target/compat-env/bin/python tests/compatibility/compare_human.py
 target/compat-env/bin/python tests/compatibility/compare_tasks.py
+target/compat-env/bin/python tests/compatibility/compare_background.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

@@ -133,6 +133,7 @@ pub struct TaskBuilder {
     owner: String,
     spec: TaskSpec,
     ttl: Option<Duration>,
+    parent_deadline: Option<Instant>,
     store: Option<Arc<dyn CheckpointStore>>,
     resume_from: Option<String>,
     path: Vec<String>,
@@ -182,7 +183,7 @@ impl TaskBuilder {
             agent: metadata.owner_id.clone(),
             metadata,
             stream: Uuid::new_v4(),
-            deadline: None,
+            deadline: self.parent_deadline,
             resumed: None,
             terminal: None,
             route: None,
@@ -254,6 +255,7 @@ impl Task {
             owner: owner.into(),
             spec: spec.into(),
             ttl: None,
+            parent_deadline: None,
             store: None,
             resume_from: None,
             path: vec![],
@@ -268,6 +270,7 @@ impl Task {
         path.push(self.id().to_owned());
         TaskBuilder {
             path,
+            parent_deadline: s.deadline,
             store: self.0.store.clone(),
             cancel: self.0.cancel.child_token(),
             expire: self.0.expire.child_token(),
@@ -403,9 +406,11 @@ impl Task {
             return Err(Error::Config("empty task owner or title".into()));
         }
         let now = OffsetDateTime::now_utc();
-        if let Some(ttl) = self.0.ttl {
+        let clock = Instant::now();
+        let inherited = s.deadline.map(|d| d.saturating_duration_since(clock));
+        if let Some(ttl) = self.0.ttl.into_iter().chain(inherited).min() {
             let invalid = || Error::Config("task lifetime out of range".into());
-            let deadline = Instant::now().checked_add(ttl).ok_or_else(invalid)?;
+            let deadline = clock.checked_add(ttl).ok_or_else(invalid)?;
             let expiry = now
                 .checked_add(time::Duration::try_from(ttl).map_err(|_| invalid())?)
                 .ok_or_else(invalid)?;
@@ -477,7 +482,7 @@ impl Task {
 
 pub(crate) struct TaskLease {
     task: Task,
-    started: Observation,
+    pub(crate) started: Observation,
 }
 impl TaskLease {
     pub async fn initialize(&self) -> Result<(), Error> {
