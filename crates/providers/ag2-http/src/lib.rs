@@ -328,6 +328,20 @@ impl Events {
     }
 }
 
+/// Deliver one complete typed part. The durable copy stays in model order.
+pub async fn append_part(
+    out: &mut ModelResponse,
+    sink: &DeltaSink,
+    part: ag2_core::Input,
+    streaming: bool,
+) -> Result<(), Error> {
+    if streaming {
+        sink.part(part.clone()).await?;
+    }
+    out.push_part(part);
+    Ok(())
+}
+
 /// Append visible text and respect backpressure or cancellation from the runtime.
 pub async fn append(
     out: &mut ModelResponse,
@@ -336,7 +350,11 @@ pub async fn append(
     streaming: bool,
 ) -> Result<(), Error> {
     if !text.is_empty() {
-        out.content.push_str(text);
+        if out.parts.is_empty() {
+            out.content.push_str(text);
+        } else {
+            out.push_part(ag2_core::Input::text(text));
+        }
         if streaming {
             sink.text(text).await?;
         }

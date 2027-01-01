@@ -255,3 +255,128 @@ async fn chat_and_responses_encode_ordered_attachments_and_file_references() {
     assert_eq!(parts[4]["type"], "input_image");
     assert_eq!(parts[5], json!({"type":"input_file","file_id":"file-A"}));
 }
+#[tokio::test]
+async fn response_image_is_delivered_once_in_model_order_in_both_modes() {
+    use ag2_core::{Event, Part};
+    let msg = |text: &str| json!({"type":"message","content":[{"type":"output_text","text":text}]});
+    let image = json!({"type":"image_generation_call","id":"img","status":"completed","result":"aW1n","output_format":"webp","size":"1024x1024"});
+    let terminal = json!({"status":"completed","output":[msg("first"),image,msg("last")]});
+    let events = [
+        json!({"type":"response.output_text.delta","output_index":0,"delta":"first"}),
+        json!({"type":"response.image_generation_call.partial_image","output_index":1,"partial_image_b64":"eA=="}),
+        json!({"type":"response.output_item.done","output_index":1,"item":image}),
+        json!({"type":"response.output_text.delta","output_index":2,"delta":"last"}),
+        json!({"type":"response.completed","response":terminal}),
+    ];
+    let sse = |events: &[serde_json::Value]| {
+        events
+            .iter()
+            .map(|e| format!("data: {e}\n\n"))
+            .collect::<String>()
+    };
+    for streaming in [false, true] {
+        let server = if streaming {
+            Server::stream(&sse(&events[..3]), &sse(&events[3..])).await
+        } else {
+            Server::json(terminal.clone()).await
+        };
+        let config = OpenAIResponsesConfig::new("mock")
+            .http_client(Server::client())
+            .api_key("abc")
+            .base_url(&server.url)
+            .streaming(streaming);
+        let (sink, mut rx) = DeltaSink::parts_channel(5);
+        let task = tokio::spawn(async move { config.complete(history(), sink).await.unwrap() });
+        let mut streamed = vec![];
+        if streaming {
+            for _ in 0..2 {
+                streamed.push(
+                    tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                );
+            }
+        }
+        server.finish().await;
+        let result = task.await.unwrap();
+        while let Some(part) = rx.recv().await {
+            streamed.push(part);
+        }
+        assert_eq!(result.content, "firstlast");
+        assert_eq!(result.parts.len(), 3);
+        if streaming {
+            assert_eq!(streamed, result.parts);
+        } else {
+            assert!(streamed.is_empty());
+        }
+        assert_eq!(result.parts[1].metadata["id"], "img");
+        assert_eq!(result.parts[1].metadata["size"], "1024x1024");
+        assert_eq!(result.parts[1].media_type(), Some("image/webp"));
+        assert!(matches!(&result.parts[1].part,Part::Binary(b) if b.data==b"img"));
+        let archive = serde_json::to_string(&Event::response(&result)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Event>(&archive)
+                .unwrap()
+                .output_parts()
+                .unwrap(),
+            result.parts
+        );
+    }
+}
+
+#[tokio::test]
+async fn preview_without_a_finished_image_is_an_error() {
+    let server=Server::stream("data: {\"type\":\"response.image_generation_call.partial_image\",\"output_index\":0}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n","").await;
+    let err = OpenAIResponsesConfig::new("mock")
+        .http_client(Server::client())
+        .api_key("abc")
+        .base_url(&server.url)
+        .streaming(true)
+        .complete(history(), DeltaSink::default())
+        .await
+        .unwrap_err();
+    server.finish().await;
+    assert!(err.to_string().contains("incomplete image"));
+}
+
+#[tokio::test]
+async fn chat_reassembles_audio_before_publishing_a_part() {
+    use ag2_core::Part;
+    for streaming in [false, true] {
+        let chunks = [
+            json!({"id":"clip","data":"Y","transcript":"Hel"}),
+            json!({"data":"WJj","transcript":"lo"}),
+        ];
+        let wire=chunks.iter().enumerate().map(|(i,audio)|{
+            let event=json!({"choices":[{"delta":{"audio":audio},"finish_reason":if i==1{Some("stop")}else{None}}]});
+            format!("data: {event}\n\n")
+        }).collect::<String>();
+        let server = if streaming {
+            Server::stream(&wire, "").await
+        } else {
+            Server::json(json!({"choices":[{"message":{"audio":{"id":"clip","data":"YWJj","transcript":"Hello"}}}]})).await
+        };
+        let (sink, mut parts) = DeltaSink::parts_channel(2);
+        let response = OpenAICompletionsConfig::new("mock")
+            .http_client(Server::client())
+            .api_key("abc")
+            .base_url(&server.url)
+            .extra_body(json!({"audio":{"format":"wav"}}))
+            .streaming(streaming)
+            .complete(history(), sink)
+            .await
+            .unwrap();
+        server.finish().await;
+        assert_eq!(response.parts.len(), 1);
+        let part = &response.parts[0];
+        assert_eq!(part.metadata["transcript"], "Hello");
+        assert_eq!(part.metadata["id"], "clip");
+        assert_eq!(part.media_type(), Some("audio/wav"));
+        assert!(matches!(&part.part,Part::Binary(b) if b.data==b"abc"));
+        if streaming {
+            assert_eq!(parts.recv().await.as_ref(), Some(part));
+        }
+        assert_eq!(parts.recv().await, None);
+    }
+}

@@ -6,7 +6,7 @@ use serde_json::json;
 #[tokio::test]
 async fn vertex_has_a_scoped_endpoint_and_oauth_header() {
     let server = Server::json(json!({
-        "candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],
+        "candidates":[{"content":{"parts":[{"text":"ok"},{"inlineData":{"mimeType":"image/png","data":"aW1n"}}]},"finishReason":"STOP"}],
         "usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":3}
     }))
     .await;
@@ -20,6 +20,13 @@ async fn vertex_has_a_scoped_endpoint_and_oauth_header() {
         .complete(history(), DeltaSink::default())
         .await
         .unwrap();
+    assert_eq!(
+        out.parts,
+        [
+            ag2_core::Input::text("ok"),
+            ag2_core::Input::image(b"img", "image/png")
+        ]
+    );
     let req = server.finish().await;
     assert!(req.headers.starts_with("POST /v1/projects/my-project/locations/us-central1/publishers/google/models/gemini-demo:generateContent "));
     assert!(req.headers.contains("authorization: Bearer test-token"));

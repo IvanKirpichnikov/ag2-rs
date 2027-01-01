@@ -102,17 +102,22 @@ impl Output {
                 self.delta(raw["content"].as_str().ok_or(())?.into())
                     .await?
             }
-            AgentEvent::ModelResponse(response) => {
-                if self.message.is_none()
-                    && let Some(content) = response["message"]["content"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                {
-                    self.send(Event::TextMessageChunk {
-                        message_id: id(),
-                        delta: content.into(),
-                    })
-                    .await?;
+            AgentEvent::PartDelta(part) => {
+                if let Some(text) = part.as_text() {
+                    self.delta(text.into_owned()).await?;
+                }
+            }
+            ref output @ AgentEvent::ModelResponse(ref response) => {
+                if self.message.is_none() {
+                    let content =
+                        ag2_core::ModelResponse::text_of(&output.output_parts().map_err(|_| ())?);
+                    if !content.is_empty() {
+                        self.send(Event::TextMessageChunk {
+                            message_id: id(),
+                            delta: content,
+                        })
+                        .await?;
+                    }
                 }
                 self.finish_message().await?;
                 let meta = &response["ag2_rs_metadata"];

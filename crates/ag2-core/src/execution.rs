@@ -274,6 +274,7 @@ impl<D: Output> Turn<'_, D> {
                 self.record(&mut events, vec![event]).await?;
                 return Ok(AgentReply {
                     content: decode(&body)?,
+                    parts: vec![Input::text(&body)],
                     body,
                     metadata,
                     usage: budget.usage(),
@@ -305,6 +306,13 @@ impl<D: Output> Turn<'_, D> {
             {
                 return Err(Error::Provider("duplicate or empty tool id".into()));
             }
+            if !response.parts.is_empty()
+                && response.content != ModelResponse::text_of(&response.parts)
+            {
+                return Err(Error::Provider(
+                    "model text disagrees with output parts".into(),
+                ));
+            }
             let event = Event::response(&response);
             let mut batch = vec![event.clone()];
             if let Event::ModelResponse(v) = &event
@@ -325,6 +333,11 @@ impl<D: Output> Turn<'_, D> {
             if response.tool_calls.is_empty() {
                 return Ok(AgentReply {
                     content: decode(&response.content)?,
+                    parts: if response.parts.is_empty() && !response.content.is_empty() {
+                        vec![Input::text(&response.content)]
+                    } else {
+                        response.parts
+                    },
                     body: response.content,
                     metadata: response.metadata,
                     usage: budget.usage(),

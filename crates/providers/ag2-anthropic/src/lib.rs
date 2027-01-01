@@ -1,7 +1,7 @@
 //! Anthropic Messages API. Uses `ANTHROPIC_API_KEY` and posts to `/v1/messages`.
 #![forbid(unsafe_code)]
 
-use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Provider, Role};
+use ag2_core::{DeltaSink, Error, Input, ModelRequest, ModelResponse, Provider, Role};
 use ag2_http::{Framing, Settings, append, object_schema, provider_config, tool_call, walk_schema};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -117,7 +117,11 @@ fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
                     })
                     .cloned()
                     .collect();
-                if !message.content.is_empty() {
+                if !message.parts.is_empty()
+                    && let Value::Array(parts) = content(&message)?
+                {
+                    blocks.extend(parts);
+                } else if !message.content.is_empty() {
                     blocks.push(json!({"type":"text","text":message.content}));
                 }
                 blocks.extend(message.tool_calls.into_iter().map(|call| {
@@ -252,6 +256,10 @@ impl Provider for AnthropicConfig {
                     let block = blocks.entry(index).or_default();
                     match delta["type"].as_str() {
                         Some("text_delta") => {
+                            if block.value.is_null() {
+                                block.value = json!({"type":"text","text":""});
+                            }
+                            extend(&mut block.value["text"], &delta["text"]);
                             append(
                                 &mut out,
                                 &sink,
@@ -282,9 +290,19 @@ impl Provider for AnthropicConfig {
         for block in blocks.into_values() {
             let item = block.value;
             match item["type"].as_str() {
-                Some("text") if !config.streaming => out
-                    .content
-                    .push_str(item["text"].as_str().unwrap_or_default()),
+                Some("text") => {
+                    let text = item["text"]
+                        .as_str()
+                        .ok_or_else(|| config.error("incomplete text part"))?;
+                    let mut part = Input::text(text);
+                    if let Some(citations) = item.get("citations") {
+                        part.metadata.insert("citations".into(), citations.clone());
+                    }
+                    if !config.streaming {
+                        out.content.push_str(text);
+                    }
+                    out.parts.push(part);
+                }
                 Some("tool_use") => {
                     let arguments = if block.partial.is_empty() {
                         item["input"].clone()

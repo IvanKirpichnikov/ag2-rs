@@ -44,6 +44,36 @@ Individual models may accept fewer inputs. Adapters reject unsupported kinds bef
 
 For numbers, lists and other non-object outputs the agent requests an AG2-style `{"data": ...}` envelope and exposes the typed value directly in `reply.content`.
 
+## Multimodal replies
+
+`reply.parts` holds the last response as ordered `Input` values. `reply.body` concatenates the text without separators. An image-only reply has an empty text projection. Pass all or some of the parts to the next turn.
+
+```rust
+use ag2::Part;
+
+for (index, input) in reply.parts.iter().enumerate() {
+    match &input.part {
+        Part::Binary(b) => println!("{index} {} {} bytes", b.media_type, b.data.len()),
+        Part::Url { .. } => println!("{index} {:?}", input.media_type()),
+        _ => {}
+    }
+}
+let next = reply.ask(reply.parts.clone()).await?;
+```
+
+Read `Event::TextDelta` and `Event::PartDelta` from an `AgentRun` subscription with `event.output_parts()?`. The closing `Event::ModelResponse` contains the complete output. Treat it as the final snapshot to avoid duplicating deltas. Direct provider calls can use `DeltaSink::parts_channel` for all parts or `DeltaSink::channel` for text only.
+
+| Client | Local HTTP test coverage |
+| --- | --- |
+| Gemini and Vertex AI | Inline bytes, MIME types, links, part signatures and order on the next request |
+| OpenAI Responses and Chat | Final image after previews, fragmented audio and transcripts in metadata |
+| Mistral | A generated image URL without a download. Calls already executed on the server stay out of local tool dispatch |
+| Anthropic and Bedrock | Text block boundaries |
+
+AG2 1.4.5 stores text in `MultipartModelMessage` and bytes in `files`. The `message.metadata.ag2_rs_parts` field preserves interleaving and URLs across Python round trips. Without it, the reader returns text in source order followed by the files. Signed URLs may expire. Protect them like other private conversation data. Malformed Base64, missing files and interrupted streams produce errors. Envelope validation does not inspect the actual media format.
+
+Run [the example](../../crates/ag2/examples/media.rs) with `cargo run -p ag2 --example media`. It checks the same reply in buffered and streaming modes, reads the archive and sends the next turn without API credentials.
+
 ## Providers
 
 Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::new("my-model")`. Use `.base_url(...)` to select a custom endpoint and `.streaming(true)` for streamed text. Only select trusted endpoints because requests can include credentials and conversation history.
@@ -245,6 +275,7 @@ export CARGO_BUILD_JOBS=1
 target/compat-env/bin/python tests/compatibility/compare.py
 target/compat-env/bin/python tests/compatibility/compare_events.py
 target/compat-env/bin/python tests/compatibility/compare_replay.py
+target/compat-env/bin/python tests/compatibility/compare_media.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

@@ -68,3 +68,58 @@ data: [DONE]
     assert!(request.headers.contains("authorization: Bearer abc"));
     assert_eq!(result.usage.total(), 5);
 }
+#[tokio::test]
+async fn server_image_stays_a_reference_and_only_local_calls_remain() {
+    use ag2_core::{Event, Part};
+    let url = "https://images.invalid/a.png?expires=42";
+    let messages = [
+        json!({"tool_calls":[
+            {"id":"gen_1","function":{"name":"generate_image","arguments":"{}"}},
+            {"id":"local","index":1,"function":{"name":"weather","arguments":"{}"}}
+        ]}),
+        json!({"tool_call_id":"gen_1","content":json!({"url":url,"seed":45}).to_string()}),
+        json!({"content":"ready"}),
+    ];
+    for stream in [false, true] {
+        let wire = messages
+            .iter()
+            .map(|m| {
+                let event = json!({"choices":[{"delta":m}]});
+                format!("data: {event}\n\n")
+            })
+            .collect::<String>();
+        let server = if stream {
+            Server::stream(&format!("{wire}data: [DONE]\n\n"), "").await
+        } else {
+            Server::json(json!({"choices":[{"messages":messages,"finish_reason":"tool_calls"}]}))
+                .await
+        };
+        let (sink, mut rx) = DeltaSink::parts_channel(4);
+        let result = MistralConfig::new("mock")
+            .http_client(Server::client())
+            .api_key("abc")
+            .base_url(&server.url)
+            .streaming(stream)
+            .complete(history(), sink)
+            .await
+            .unwrap();
+        server.finish().await;
+        assert_eq!(result.content, "ready");
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(result.tool_calls[0].id, "local");
+        assert_eq!(result.parts.len(), 2);
+        assert_eq!(result.parts[0].metadata["seed"], 45);
+        assert_eq!(result.parts[0].media_type(), Some("image/png"));
+        assert!(matches!(&result.parts[0].part,Part::Url{url:u,..} if u==url));
+        if stream {
+            for part in &result.parts {
+                assert_eq!(rx.recv().await.as_ref(), Some(part));
+            }
+        }
+        assert_eq!(rx.recv().await, None);
+        assert_eq!(
+            Event::response(&result).output_parts().unwrap(),
+            result.parts
+        );
+    }
+}

@@ -1,6 +1,6 @@
 //! Reproducible, offline model scripts with request recording.
 #![forbid(unsafe_code)]
-use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Provider, ToolCall};
+use ag2_core::{DeltaSink, Error, Input, ModelRequest, ModelResponse, Provider, ToolCall};
 use async_trait::async_trait;
 use std::{
     collections::HashMap,
@@ -11,6 +11,7 @@ use std::{
 pub enum Step {
     Respond(ModelResponse),
     Stream(Vec<String>),
+    StreamParts(Vec<Input>),
     Fail(String),
 }
 impl From<ModelResponse> for Step {
@@ -105,6 +106,12 @@ impl Provider for TestConfig {
         match step {
             Step::Respond(r) => Ok(r),
             Step::Fail(e) => Err(Error::Provider(e)),
+            Step::StreamParts(parts) => {
+                for part in &parts {
+                    stream.part(part.clone()).await?;
+                }
+                Ok(ModelResponse::from_parts(parts))
+            }
             Step::Stream(chunks) => {
                 let mut body = String::new();
                 for chunk in chunks {

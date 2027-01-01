@@ -1,5 +1,5 @@
 use ag2_anthropic::AnthropicConfig;
-use ag2_core::{DeltaSink, Provider, Usage};
+use ag2_core::{DeltaSink, Input, Provider, Usage};
 use ag2_http::testing::{Server, history, replay};
 use serde_json::json;
 
@@ -51,7 +51,9 @@ async fn messages_replay_parallel_tool_results_and_signed_thinking() {
         }
     );
     assert_eq!(response.metadata["finish_reason"], "tool_use");
-    let server = Server::json(json!({"content":[{"type":"text","text":"rain"}]})).await;
+    let server =
+        Server::json(json!({"content":[{"type":"text","text":"ra"},{"type":"text","text":"in"}]}))
+            .await;
     let reply = config
         .base_url(&server.url)
         .complete(replay(response), DeltaSink::default())
@@ -62,6 +64,7 @@ async fn messages_replay_parallel_tool_results_and_signed_thinking() {
     assert_eq!(body["messages"][1]["content"][1]["id"], "new");
     assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "new");
     assert_eq!(reply.content, "rain");
+    assert_eq!(reply.parts, [Input::text("ra"), Input::text("in")]);
 }
 
 #[tokio::test]
@@ -92,6 +95,7 @@ data: {"type":"message_stop"}
         .streaming(true);
     let (request, response) = server.incremental(config).await;
     assert_eq!(request.body["stream"], true);
+    assert_eq!(response.parts, [Input::text("Hi 👋")]);
     assert_eq!(
         response.usage,
         Usage {

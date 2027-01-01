@@ -44,6 +44,36 @@ let reply = agent.ask([
 
 Для чисел, списков и других ответов без объектной схемы агент запрашивает у модели объект `{"data": ...}` в формате AG2. В `reply.content` попадает само типизированное значение.
 
+## Мультимодальный ответ
+
+`reply.parts` содержит упорядоченные части последнего ответа. Каждая часть имеет тип `Input`. Текст в `reply.body` склеивается без разделителей. У ответа с одной картинкой он пуст. Для следующего хода можно передать весь список или выбрать отдельные части.
+
+```rust
+use ag2::Part;
+
+for (index, input) in reply.parts.iter().enumerate() {
+    match &input.part {
+        Part::Binary(b) => println!("{index} {} {} bytes", b.media_type, b.data.len()),
+        Part::Url { .. } => println!("{index} {:?}", input.media_type()),
+        _ => {}
+    }
+}
+let next = reply.ask(reply.parts.clone()).await?;
+```
+
+В потоке `AgentRun` читайте `Event::TextDelta` и `Event::PartDelta` через `event.output_parts()?`. В конце приходит `Event::ModelResponse` со всеми частями. Используйте его как итог и не добавляйте повторно к фрагментам. При прямом вызове провайдера `DeltaSink::parts_channel` принимает все части, а `DeltaSink::channel` оставляет текст.
+
+| Клиент | Что проверяют локальные HTTP-тесты |
+| --- | --- |
+| Gemini и Vertex AI | Встроенные байты, MIME-тип, ссылки, подпись части и порядок в следующем запросе |
+| OpenAI Responses и Chat | Итоговое изображение после превью, аудио из фрагментов и расшифровка в метаданных |
+| Mistral | Ссылка на созданное изображение без скачивания. Выполненный сервером вызов не передаётся локальному инструменту |
+| Anthropic и Bedrock | Границы текстовых блоков |
+
+AG2 1.4.5 хранит текст в `MultipartModelMessage` и байты в `files`. Поле `message.metadata.ag2_rs_parts` сохраняет порядок частей и ссылки при обмене с Python. Если его нет, сначала идут тексты в исходном порядке, затем файлы. Подписанные URL могут истечь. Храните их так же бережно, как данные диалога. Повреждённые данные Base64, потерянный файл и оборванный поток приводят к ошибке. Проверки формата не проверяют содержимое медиафайла.
+
+Запустите [пример](../../crates/ag2/examples/media.rs) командой `cargo run -p ag2 --example media`. Он проверяет один ответ в обычном и потоковом режимах, чтение истории и следующий ход без API-ключа.
+
 ## Провайдеры
 
 Передайте имя модели в конструктор, например `OllamaConfig::new("my-model")`. Конфигурации доступны в `ag2::config`. Для собственного HTTP-сервера используйте `.base_url(...)`, для потока текста — `.streaming(true)`. Указывайте только доверенные адреса, поскольку клиент передаёт серверу ключ и сообщения диалога.
@@ -245,6 +275,7 @@ export CARGO_BUILD_JOBS=1
 target/compat-env/bin/python tests/compatibility/compare.py
 target/compat-env/bin/python tests/compatibility/compare_events.py
 target/compat-env/bin/python tests/compatibility/compare_replay.py
+target/compat-env/bin/python tests/compatibility/compare_media.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

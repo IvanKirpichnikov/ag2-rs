@@ -15,6 +15,25 @@ pub enum BinaryType {
     Binary,
 }
 
+impl BinaryType {
+    pub fn from_media_type(media_type: &str) -> Self {
+        match media_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            mime if mime.starts_with("image/") => Self::Image,
+            mime if mime.starts_with("audio/") => Self::Audio,
+            mime if mime.starts_with("video/") => Self::Video,
+            mime if mime.starts_with("text/") || mime == "application/pdf" => Self::Document,
+            _ => Self::Binary,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BinaryInput {
     pub kind: BinaryType,
@@ -123,6 +142,27 @@ impl Input {
             media_type: media_type.into(),
             vendor_metadata: Map::new(),
         }))
+    }
+    /// Decode one complete inline provider part. Invalid or incomplete
+    /// base64 is an error. Never echo the original payload in the diagnostic.
+    pub fn from_base64(media_type: &str, data: &str) -> Result<Self, Error> {
+        if media_type.trim().is_empty() || data.is_empty() {
+            return Err(Error::Provider("incomplete media part".into()));
+        }
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(|_| Error::Provider("invalid or truncated base64 media part".into()))?;
+        Ok(Self::binary(
+            BinaryType::from_media_type(media_type),
+            bytes,
+            media_type,
+        ))
+    }
+    pub fn media_type(&self) -> Option<&str> {
+        match &self.part {
+            Part::Binary(b) => Some(&b.media_type),
+            _ => self.metadata.get("media_type").and_then(Value::as_str),
+        }
     }
     pub fn image(data: impl Into<Vec<u8>>, media_type: impl Into<String>) -> Self {
         Self::binary(BinaryType::Image, data, media_type)

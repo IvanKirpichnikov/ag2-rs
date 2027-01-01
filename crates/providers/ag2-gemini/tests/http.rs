@@ -158,3 +158,71 @@ async fn user_and_function_media_are_distinct_from_text_parts() {
     assert_eq!(reply["response"]["result"], "ok");
     assert_eq!(reply["parts"][0]["inlineData"]["data"], "cGlj");
 }
+#[tokio::test]
+async fn typed_inline_and_remote_parts_replay_in_both_modes() {
+    use ag2_core::{Event, ModelRequest, Part};
+    let raw = json!([{"text":"before"},{"inlineData":{"mimeType":"image/png","data":"aW1n","displayName":"plot.png"},"thoughtSignature":"opaque"},{"text":"after"},{"fileData":{"fileUri":"gs://bucket/voice","mimeType":"audio/wav"}}]);
+    let first = json!({"candidates":[{"content":{"parts":raw},"finishReason":"STOP"}]});
+    for stream in [false, true] {
+        let server = if stream {
+            Server::stream(&format!("data: {first}\n\n"), "").await
+        } else {
+            Server::json(first.clone()).await
+        };
+        let config = GeminiConfig::new("demo")
+            .http_client(Server::client())
+            .api_key("abc")
+            .base_url(&server.url)
+            .streaming(stream);
+        let (sink, mut rx) = DeltaSink::parts_channel(8);
+        let out = config.clone().complete(history(), sink).await.unwrap();
+        server.finish().await;
+        assert_eq!(out.content, "beforeafter");
+        assert_eq!(out.parts.len(), 4);
+        assert_eq!(out.parts[1].media_type(), Some("image/png"));
+        assert_eq!(out.parts[1].metadata["filename"], "plot.png");
+        assert!(matches!(&out.parts[1].part,Part::Binary(b) if b.data==b"img"));
+        assert_eq!(out.parts[3].media_type(), Some("audio/wav"));
+        if stream {
+            for part in &out.parts {
+                assert_eq!(rx.recv().await.as_ref(), Some(part));
+            }
+        }
+        assert_eq!(rx.recv().await, None);
+        let saved = serde_json::to_value(Event::response(&out)).unwrap();
+        let messages = Event::messages(&[
+            serde_json::from_value(saved).unwrap(),
+            Event::request("continue"),
+        ])
+        .unwrap();
+        let server = Server::json(first.clone()).await;
+        config
+            .base_url(&server.url)
+            .streaming(false)
+            .complete(
+                ModelRequest {
+                    messages,
+                    ..Default::default()
+                },
+                DeltaSink::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(server.finish().await.body["contents"][0]["parts"], raw);
+    }
+}
+
+#[tokio::test]
+async fn truncated_media_does_not_turn_into_an_empty_response() {
+    let server=Server::stream("data: {\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"aW1\"}}]},\"finishReason\":\"STOP\"}]}\n\n","").await;
+    let err = GeminiConfig::new("demo")
+        .http_client(Server::client())
+        .api_key("abc")
+        .base_url(&server.url)
+        .streaming(true)
+        .complete(history(), DeltaSink::default())
+        .await
+        .unwrap_err();
+    server.finish().await;
+    assert!(err.to_string().contains("truncated"));
+}

@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "event_output.rs"]
+mod output;
+
 pub(crate) fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -46,6 +49,8 @@ pub enum Event {
     ToolResult(Value),
     ToolResults(Value),
     TextDelta(String),
+    /// Transient non-text or annotated model output. The durable copy lives in ModelResponse.
+    PartDelta(Box<Input>),
     /// A Python text chunk with additional fields that must survive storage.
     TextChunk(Value),
     Observation(Box<Observation>),
@@ -68,6 +73,9 @@ impl TryFrom<Value> for Event {
             | "ag2.events.tool_events.ToolErrorEvent"
             | "ag2.events.tool_events.ToolNotFoundEvent" => Self::ToolResult(v),
             "ag2.events.tool_events.ToolResultsEvent" => Self::ToolResults(v),
+            "ag2_rs.PartDelta" if v.as_object().is_some_and(|o| o.len() == 2) => Self::PartDelta(
+                Box::new(Input::from_event(&v["part"]).map_err(|e| e.to_string())?),
+            ),
             "ag2.events.types.ModelMessageChunk" => {
                 let content = v["content"].as_str().ok_or("expected string delta")?;
                 if v.as_object().is_some_and(|obj| {
@@ -116,6 +124,9 @@ impl From<Event> for Value {
             | Event::TextChunk(v)
             | Event::Unknown(v) => v,
             Event::Observation(observation) => json!(observation),
+            Event::PartDelta(input) => {
+                json!({"__event__":"ag2_rs.PartDelta","part":input.to_event()})
+            }
             Event::TextDelta(text) => {
                 json!({"__event__":"ag2.events.types.ModelMessageChunk","content":text,"created_at":now()})
             }
@@ -143,6 +154,16 @@ impl Event {
             _ => Ok(Vec::new()),
         }
     }
+    /// Get typed parts from a complete response or an individual stream update.
+    pub fn output_parts(&self) -> Result<Vec<Input>, Error> {
+        match self {
+            Self::ModelResponse(v) => output::decode(v),
+            Self::PartDelta(part) => Ok(vec![part.as_ref().clone()]),
+            Self::TextDelta(text) => Ok(vec![Input::text(text)]),
+            Self::TextChunk(raw) => Ok(vec![Input::text(field(raw, "content")?)]),
+            _ => Err(Error::Config("expected model output".into())),
+        }
+    }
     pub fn tool_failure(&self) -> Option<ToolFailureKind> {
         if let Self::ToolResult(v) = self {
             failure_kind(v)
@@ -155,15 +176,11 @@ impl Event {
         let calls:Vec<_>=r.tool_calls.iter().map(|c|json!({
             "__event__":"ag2.events.tool_events.ToolCallEvent", "id":c.id, "name":c.name,"arguments":c.arguments.to_string(),
             "created_at":now(),"vendor_metadata":{},"source":null})).collect();
-        let message = if r.content.is_empty() && !calls.is_empty() {
-            Value::Null
-        } else {
-            json!({"__event__":"ag2.events.types.ModelMessage","metadata":{},"created_at":now(),"content":r.content})
-        };
+        let (message, files) = output::encode(r);
         let mut v = json!({"__event__":"ag2.events.types.ModelResponse","created_at":now(),"message":message,
             "tool_calls":{"__event__":"ag2.events.tool_events.ToolCallsEvent","created_at":now(),"calls":calls},
             "usage":usage_record(r.usage),
-            "response_force":false,"files":[],"model":null,"provider":null,"finish_reason":null,"response_id":null});
+            "response_force":false,"files":files,"model":null,"provider":null,"finish_reason":null,"response_id":null});
         if !r.metadata.is_null() {
             v["ag2_rs_metadata"] = r.metadata.clone();
         }
@@ -249,8 +266,12 @@ impl Event {
                     messages.push(Message::from_parts(Role::User, inputs(v)?));
                 }
                 Event::ModelResponse(v) => {
-                    let content = v["message"]["content"].as_str().unwrap_or_default();
-                    let mut msg = Message::new(Role::Assistant, content);
+                    let parts = event.output_parts()?;
+                    let mut msg = Message::new(Role::Assistant, ModelResponse::text_of(&parts));
+                    if !matches!(parts.as_slice(), [Input {part:Part::Text {..},metadata}] if metadata.is_empty())
+                    {
+                        msg.parts = parts;
+                    }
                     msg.tool_calls = event.calls()?;
                     msg.metadata = v["ag2_rs_metadata"].clone();
                     messages.push(msg);

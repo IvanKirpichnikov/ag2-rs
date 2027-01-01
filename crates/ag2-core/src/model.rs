@@ -1,4 +1,4 @@
-use crate::{Event, EventBus};
+use crate::{Event, EventBus, Input, Part, Prompt};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -121,13 +121,46 @@ pub struct ModelRequest {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelResponse {
+    /// Text projection, concatenated without separators.
     pub content: String,
+    /// Ordered output using the same media types as requests. Empty for
+    /// providers that only return the legacy text field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Input>,
     pub tool_calls: Vec<ToolCall>,
     pub usage: Usage,
     pub metadata: Value,
 }
 
 impl ModelResponse {
+    pub fn from_parts(parts: impl Into<Prompt>) -> Self {
+        let parts = parts.into().0;
+        Self {
+            content: Self::text_of(&parts),
+            parts,
+            ..Self::default()
+        }
+    }
+    pub fn text_of(parts: &[Input]) -> String {
+        parts.iter().filter_map(Input::as_text).collect()
+    }
+    /// Preserve any plain text received before the first attachment.
+    pub fn push_part(&mut self, part: Input) {
+        if self.parts.is_empty() && !self.content.is_empty() {
+            self.parts.push(Input::text(&self.content));
+        }
+        if let Some(text) = part.as_text() {
+            self.content.push_str(&text);
+        }
+        self.parts.push(part);
+    }
+    pub fn into_parts(self) -> Vec<Input> {
+        if self.parts.is_empty() && !self.content.is_empty() {
+            vec![Input::text(self.content)]
+        } else {
+            self.parts
+        }
+    }
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             content: text.into(),
@@ -163,6 +196,7 @@ pub struct DeltaSink(Option<Destination>);
 #[derive(Clone)]
 enum Destination {
     Channel(mpsc::Sender<String>),
+    Parts(mpsc::Sender<Input>),
     Stream(Arc<dyn EventBus>, String),
 }
 impl DeltaSink {
@@ -177,6 +211,34 @@ impl DeltaSink {
         let (tx, rx) = mpsc::channel(capacity);
         (Self(Some(Destination::Channel(tx))), rx)
     }
+    /// Receive both text deltas and complete media parts in delivery order.
+    /// The original string channel deliberately projects only text.
+    pub fn parts_channel(capacity: usize) -> (Self, mpsc::Receiver<Input>) {
+        let (tx, rx) = mpsc::channel(capacity);
+        (Self(Some(Destination::Parts(tx))), rx)
+    }
+    pub async fn part(&self, part: Input) -> Result<(), Error> {
+        if let Part::Text { content } = &part.part
+            && part.metadata.is_empty()
+        {
+            return self.text(content).await;
+        }
+        match &self.0 {
+            None => Ok(()),
+            Some(Destination::Channel(tx)) => {
+                if let Some(text) = part.as_text() {
+                    tx.send(text.into_owned())
+                        .await
+                        .map_err(|_| Error::Cancelled)?;
+                }
+                Ok(())
+            }
+            Some(Destination::Parts(tx)) => tx.send(part).await.map_err(|_| Error::Cancelled),
+            Some(Destination::Stream(bus, id)) => {
+                bus.publish(id, Event::PartDelta(Box::new(part))).await
+            }
+        }
+    }
     pub fn for_stream(bus: Arc<dyn EventBus>, id: impl Into<String>) -> Self {
         Self(Some(Destination::Stream(bus, id.into())))
     }
@@ -186,6 +248,10 @@ impl DeltaSink {
             Some(Destination::Channel(tx)) => {
                 tx.send(delta.into()).await.map_err(|_| Error::Cancelled)
             }
+            Some(Destination::Parts(tx)) => tx
+                .send(Input::text(delta))
+                .await
+                .map_err(|_| Error::Cancelled),
             Some(Destination::Stream(bus, id)) => {
                 bus.publish(id, Event::TextDelta(delta.into())).await
             }

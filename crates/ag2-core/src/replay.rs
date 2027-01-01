@@ -183,7 +183,7 @@ pub(crate) fn trigger(events: &[Event]) -> Option<&Event> {
     events.iter().rev().find(|e| {
         !matches!(
             e,
-            Event::Observation(_) | Event::TextDelta(_) | Event::TextChunk(_)
+            Event::Observation(_) | Event::TextDelta(_) | Event::TextChunk(_) | Event::PartDelta(_)
         )
     })
 }
@@ -205,13 +205,8 @@ impl TryFrom<Vec<Event>> for Replay {
                 Event::ModelRequest(_) if event.inputs()?.is_empty() => {
                     return Err(invalid("empty model request"));
                 }
-                Event::ModelResponse(data) => {
-                    if !data["message"].is_null()
-                        && (data["message"]["__event__"] != "ag2.events.types.ModelMessage"
-                            || !data["message"]["content"].is_string())
-                    {
-                        return Err(invalid("unrecognized model message"));
-                    }
+                Event::ModelResponse(_) => {
+                    // Event::messages validates text, files and interleaving below.
                     batch = Batch::new(&event)?;
                 }
                 Event::ToolCalls(_) => {

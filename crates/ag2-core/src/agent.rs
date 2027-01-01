@@ -544,6 +544,8 @@ impl<D: Output> Conversation<D> {
 pub struct AgentReply<O = String, D = O> {
     pub body: String,
     pub content: O,
+    /// The final output in model order. Pass to ask directly to reuse as a prompt.
+    pub parts: Vec<Input>,
     /// Metadata from the final model response or the tool that finished the turn.
     pub metadata: Value,
     pub usage: Usage,

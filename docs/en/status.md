@@ -7,6 +7,7 @@ Development of version `0.1.0` follows the [port roadmap](roadmap.md). The works
 | Area | Available | Coverage boundary |
 | --- | --- | --- |
 | Agent | Conversations, typed responses per turn or conversation, streamed text, cancellation | Text, data, files, URLs, multimodal inputs and final tool replies |
+| [Model media](guide.md#multimodal-replies) | `reply.parts`, streaming, history and Python round trips | Local Gemini, Vertex AI, OpenAI and Mistral fixtures. Python records without layout metadata yield text first, then files |
 | Tools | `#[tool]`, `Tool`, Froodi, Tower layers, limits, approvals and recovery | Rust checks input and result types. Missing tool dependencies surface at invocation |
 | Models | OpenAI Responses and Chat Completions, Anthropic, Gemini, Ollama, Mistral, xAI, Z.ai, DashScope, Vertex AI, Bedrock and TypeSafe | HTTP tests with local fixtures including SSE, NDJSON and AWS EventStream. Live models and accounts remain unverified |
 | Storage | Memory, Unix files, Redis, Pub/Sub and JSONL logs | Use one conversation owner for ordinary turns. Atomic approval consumption specifically prevents duplicate decisions |

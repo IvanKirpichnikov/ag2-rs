@@ -20,7 +20,7 @@ fn config(server: &Server) -> BedrockConfig {
 async fn converse_encodes_media_groups_tool_results_and_counts_cache() {
     let server=Server::json(json!({
         "output":{"message":{"role":"assistant","content":[
-            {"text":"sunny"},{"toolUse":{"toolUseId":"one","name":"weather","input":{"city":"Bali"}}}
+            {"text":"sun"},{"text":"ny"},{"toolUse":{"toolUseId":"one","name":"weather","input":{"city":"Bali"}}}
         ]}},"stopReason":"tool_use","usage":{"inputTokens":7,"outputTokens":5,"cacheReadInputTokens":9,"cacheWriteInputTokens":2}
     })).await;
     let mut request = history();
@@ -73,6 +73,7 @@ async fn converse_encodes_media_groups_tool_results_and_counts_cache() {
     assert_eq!(response.tool_calls[0].arguments, json!({"city":"Bali"}));
     assert_eq!(response.usage.total(), 23);
     assert_eq!(response.content, "sunny");
+    assert_eq!(response.parts, [Input::text("sun"), Input::text("ny")]);
 }
 
 #[tokio::test]

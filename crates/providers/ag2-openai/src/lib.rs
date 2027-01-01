@@ -4,10 +4,11 @@
 #![forbid(unsafe_code)]
 
 use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Provider, Role};
-use ag2_http::{Events, Framing, Settings, append, chat, provider_config, tool_call};
+use ag2_http::{Events, Framing, Settings, chat, provider_config, tool_call};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+mod output;
 
 provider_config!(
     /// OpenAI Chat Completions API (`/chat/completions`).
@@ -252,6 +253,7 @@ impl Provider for OpenAIResponsesConfig {
         let mut events = send(&self.0, request).await?;
         let mut out = ModelResponse::default();
         out.metadata["provider"] = json!("openai");
+        let mut output = output::Output::default();
         let mut items = BTreeMap::<u64, Value>::new();
         let mut calls = BTreeMap::<u64, Function>::new();
         let final_response = loop {
@@ -265,12 +267,18 @@ impl Provider for OpenAIResponsesConfig {
             let index = event["output_index"].as_u64().unwrap_or_default();
             match event["type"].as_str().unwrap_or_default() {
                 "response.output_text.delta" | "response.refusal.delta" => {
-                    if let Some(text) = event["delta"].as_str() {
-                        append(&mut out, &sink, text, true).await?;
-                    }
+                    output.delta(index, &event, &sink).await?;
                 }
+                "response.image_generation_call.partial_image" => output.preview(index),
                 "response.output_item.added" | "response.output_item.done" => {
                     let item = &event["item"];
+                    if item["type"] == "image_generation_call" {
+                        if event["type"] == "response.output_item.done" {
+                            output.image_done(index, item, &self.0, &sink).await?;
+                        } else {
+                            output.preview(index);
+                        }
+                    }
                     if item["type"] == "function_call" {
                         calls
                             .entry(index)
@@ -322,27 +330,7 @@ impl Provider for OpenAIResponsesConfig {
         } else if !self.0.streaming {
             return Err(self.0.error("missing response output"));
         }
-        // Terminal events repeat the complete text. Only fall back to it if deltas were absent.
-        let needs_text = out.content.is_empty();
-        let mut reasoning = vec![];
-        for item in items.into_values() {
-            match item["type"].as_str() {
-                Some("message") if needs_text => {
-                    for part in item["content"].as_array().into_iter().flatten() {
-                        if let Some(text) =
-                            part["text"].as_str().or_else(|| part["refusal"].as_str())
-                        {
-                            append(&mut out, &sink, text, self.0.streaming).await?;
-                        }
-                    }
-                }
-                Some("reasoning") => reasoning.push(item),
-                _ => {}
-            }
-        }
-        if !reasoning.is_empty() {
-            out.metadata["openai_reasoning"] = json!(reasoning);
-        }
+        output.finish(items, &self.0, &sink, &mut out).await?;
         out.tool_calls = calls
             .into_values()
             .map(Function::finish)

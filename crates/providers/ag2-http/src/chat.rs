@@ -1,9 +1,11 @@
 //! Building blocks for chat-completion APIs. The adapter owns the endpoint,
 //! credentials, supported input types and schema policy.
-use crate::{Framing, Settings, append, object_schema, tool_call, walk_schema};
+use crate::{Framing, Settings, append, append_part, object_schema, tool_call, walk_schema};
+#[path = "chat_output.rs"]
+mod output;
 use ag2_core::{DeltaSink, Error, Input, Message, ModelRequest, ModelResponse, Role, ToolSchema};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn strict_schema(mut schema: Value, require_all: bool) -> Value {
     walk_schema(&mut schema, |node| {
@@ -109,6 +111,8 @@ pub struct Decoder<'a> {
     sink: DeltaSink,
     out: ModelResponse,
     calls: BTreeMap<u64, Function>,
+    served: BTreeSet<String>,
+    audio: Option<output::Audio>,
     received: bool,
 }
 
@@ -122,6 +126,8 @@ impl<'a> Decoder<'a> {
                 ..Default::default()
             },
             calls: BTreeMap::new(),
+            served: BTreeSet::new(),
+            audio: None,
             received: false,
         }
     }
@@ -152,6 +158,14 @@ impl<'a> Decoder<'a> {
         if let Some(reason) = finish.as_str().filter(|v| !v.is_empty() && *v != "null") {
             self.out.metadata["finish_reason"] = json!(reason);
         }
+        if self.out.metadata["provider"] == "mistral"
+            && let Some(messages) = choice["messages"].as_array().filter(|a| !a.is_empty())
+        {
+            for message in messages {
+                self.push_message(message).await?;
+            }
+            return Ok(());
+        }
         let msg = if self.config.streaming && choice["delta"].is_object() {
             &choice["delta"]
         } else {
@@ -163,11 +177,59 @@ impl<'a> Decoder<'a> {
             }
             return Err(self.config.error("missing response message"));
         }
+        self.push_message(msg).await
+    }
+
+    async fn push_message(&mut self, msg: &Value) -> Result<(), Error> {
         self.received = true;
+        if self.out.metadata["provider"] == "mistral"
+            && let Some(id) = msg["tool_call_id"].as_str().filter(|id| !id.is_empty())
+        {
+            let call = self
+                .calls
+                .values()
+                .find(|call| call.id == id)
+                .ok_or_else(|| self.config.error("unknown server tool result"))?;
+            if !self.served.insert(id.into()) {
+                return Err(self.config.error("duplicate server tool result"));
+            }
+            let raw = &msg["content"];
+            let body = if let Some(text) = raw.as_str() {
+                serde_json::from_str(text).unwrap_or(Value::Null)
+            } else {
+                raw.clone()
+            };
+            if body.get("url").is_some() {
+                let mut part = output::image(&body, self.config)?;
+                part.metadata.insert("tool_call_id".into(), json!(id));
+                append_part(&mut self.out, &self.sink, part, self.config.streaming).await?;
+            } else if matches!(call.name.as_str(), "generate_image" | "image_generation") {
+                return Err(self.config.error("missing image in generation result"));
+            }
+            return Ok(());
+        }
+        if !msg["audio"].is_null() && self.out.metadata["provider"] == "openai" {
+            self.audio
+                .get_or_insert_with(Default::default)
+                .push(&msg["audio"], self.config)?;
+        }
         if let Some(blocks) = msg["content"].as_array() {
             for block in blocks {
                 if let Some(text) = block["text"].as_str().or_else(|| block.as_str()) {
-                    append(&mut self.out, &self.sink, text, self.config.streaming).await?;
+                    append_part(
+                        &mut self.out,
+                        &self.sink,
+                        Input::text(text),
+                        self.config.streaming,
+                    )
+                    .await?;
+                } else if block["type"] == "image_url"
+                    || block.get("image_url").is_some()
+                    || block.get("image").is_some()
+                {
+                    let source = block.get("image_url").unwrap_or(&block["image"]);
+                    let part = output::image(source, self.config)?;
+                    append_part(&mut self.out, &self.sink, part, self.config.streaming).await?;
                 }
             }
         } else if let Some(text) = msg["content"]
@@ -219,9 +281,13 @@ impl<'a> Decoder<'a> {
         {
             return Err(self.config.error("incomplete response stream"));
         }
+        if let Some(audio) = self.audio.take() {
+            self.out.push_part(audio.finish(self.config)?);
+        }
         self.out.tool_calls = self
             .calls
             .into_values()
+            .filter(|call| !self.served.contains(&call.id))
             .map(|call| tool_call(&call.id, &call.name, Value::String(call.arguments)))
             .collect::<Result<_, _>>()?;
         Ok(self.out)
@@ -244,5 +310,16 @@ pub async fn send(
     while let Some(event) = events.next().await? {
         decoder.push(&event).await?;
     }
-    decoder.finish(events.done)
+    let audio_sink = if config.streaming && decoder.audio.is_some() {
+        Some(decoder.sink.clone())
+    } else {
+        None
+    };
+    let out = decoder.finish(events.done)?;
+    if let Some(sink) = audio_sink
+        && let Some(part) = out.parts.last()
+    {
+        sink.part(part.clone()).await?;
+    }
+    Ok(out)
 }

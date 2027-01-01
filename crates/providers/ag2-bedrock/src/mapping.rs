@@ -86,8 +86,8 @@ fn assistant(config: &Settings, message: &Message) -> Result<Vec<Value>, Error> 
             .ok_or_else(|| config.error("invalid replay blocks"));
     }
     let mut content = Vec::new();
-    if !message.content.is_empty() {
-        content.push(json!({"text":message.content}));
+    if !message.parts.is_empty() || !message.content.is_empty() {
+        content.extend(blocks(message)?);
     }
     for call in &message.tool_calls {
         content
@@ -184,7 +184,7 @@ pub(super) fn response(
     let mut signed = false;
     for block in blocks {
         if let Some(text) = block["text"].as_str() {
-            out.content.push_str(text);
+            out.push_part(Input::text(text));
         } else if let Some(call) = block.get("toolUse") {
             if !call["input"].is_object() {
                 return Err(config.error("tool input must be an object"));

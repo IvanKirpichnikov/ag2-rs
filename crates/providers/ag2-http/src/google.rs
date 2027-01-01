@@ -1,6 +1,6 @@
 //! Shared Google generateContent request and streaming response format.
-use crate::{Events, Settings, append, new_call_id, object_schema, tool_call, walk_schema};
-use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Role};
+use crate::{Events, Settings, append_part, new_call_id, object_schema, tool_call, walk_schema};
+use ag2_core::{BinaryType, DeltaSink, Error, Input, ModelRequest, ModelResponse, Role};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -21,7 +21,9 @@ fn part(input: &ag2_core::Input, tool: bool) -> Result<Value, Error> {
         Part::Url { url, kind } if ok(*kind) => {
             let mut data = json!({"fileUri":url});
             let path = url.split(['?', '#']).next().unwrap_or_default();
-            if let Some((_, ext)) = path.rsplit_once('.') {
+            if let Some(mime) = input.media_type() {
+                data["mimeType"] = json!(mime);
+            } else if let Some((_, ext)) = path.rsplit_once('.') {
                 let mime = match ext.to_ascii_lowercase().as_str() {
                     "jpg" | "jpeg" => Some("image/jpeg"),
                     "png" => Some("image/png"),
@@ -100,8 +102,22 @@ pub fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
             }
             Role::Assistant => {
                 let mut parts = vec![];
-                if !message.content.is_empty() {
+                if message.parts.is_empty() && !message.content.is_empty() {
                     parts.push(json!({"text":message.content}));
+                }
+                for input in &message.parts {
+                    let mut raw = part(input, false)?;
+                    for key in ["thoughtSignature", "videoMetadata", "mediaResolution"] {
+                        if let Some(value) = input.metadata.get(key) {
+                            raw[key] = value.clone();
+                        }
+                    }
+                    if let Some(name) = input.metadata.get("displayName")
+                        && raw["inlineData"].is_object()
+                    {
+                        raw["inlineData"]["displayName"] = name.clone();
+                    }
+                    parts.push(raw);
                 }
                 for call in message.tool_calls {
                     let mut part = json!({"functionCall":{"id":call.id,"name":call.name,"args":call.arguments}});
@@ -180,6 +196,42 @@ pub fn operation(config: &Settings) -> Result<String, Error> {
     Ok(format!("models/{model}:{method}"))
 }
 
+fn output_part(raw: &Value, config: &Settings) -> Result<Option<Input>, Error> {
+    let bad = || config.error("incomplete media part");
+    let mut input = if let Some(data) = raw.get("inlineData") {
+        let mut input = Input::from_base64(
+            data["mimeType"].as_str().ok_or_else(bad)?,
+            data["data"].as_str().ok_or_else(bad)?,
+        )?;
+        if let Some(name) = data.get("displayName") {
+            input.metadata.insert("displayName".into(), name.clone());
+            input.metadata.insert("filename".into(), name.clone());
+        }
+        input
+    } else if let Some(file) = raw.get("fileData") {
+        let uri = file["fileUri"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(bad)?;
+        let mime = file["mimeType"]
+            .as_str()
+            .unwrap_or("application/octet-stream");
+        let mut input = Input::url(BinaryType::from_media_type(mime), uri);
+        input.metadata.insert("media_type".into(), json!(mime));
+        input
+    } else if let Some(text) = raw["text"].as_str() {
+        Input::text(text)
+    } else {
+        return Ok(None);
+    };
+    for key in ["thoughtSignature", "videoMetadata", "mediaResolution"] {
+        if let Some(value) = raw.get(key) {
+            input.metadata.insert(key.to_owned(), value.clone());
+        }
+    }
+    Ok(Some(input))
+}
+
 pub async fn decode(
     config: &Settings,
     mut events: Events,
@@ -223,8 +275,8 @@ pub async fn decode(
             if part["thought"] == true {
                 continue;
             }
-            if let Some(text) = part["text"].as_str() {
-                append(&mut out, &sink, text, config.streaming).await?;
+            if let Some(input) = output_part(part, config)? {
+                append_part(&mut out, &sink, input, config.streaming).await?;
             }
             let call = &part["functionCall"];
             if call.is_object() {
