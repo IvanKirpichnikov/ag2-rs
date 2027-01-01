@@ -3,9 +3,11 @@ name = "ag2-network"
 description = "Typed agent channels, routing and replay for AG2"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+ag2-core.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 serde.workspace = true

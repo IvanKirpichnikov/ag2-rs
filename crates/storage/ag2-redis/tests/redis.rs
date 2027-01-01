@@ -216,3 +216,36 @@ async fn overflow_is_visible_locally_and_remotely() {
     assert_eq!(receive(&mut remote).await, Some(delta("first")));
     assert_eq!(receive(&mut remote).await, None);
 }
+
+#[tokio::test]
+#[ignore = "requires AG2_TEST_REDIS_URL"]
+async fn one_worker_can_consume_a_pending_approval() {
+    let prefix = prefix();
+    let first = RedisHistory::connect(&url())
+        .await
+        .unwrap()
+        .with_prefix(&prefix);
+    let second = RedisHistory::connect(&url())
+        .await
+        .unwrap()
+        .with_prefix(&prefix);
+    let pending = ag2_core::PendingApproval {
+        conversation_id: "id".into(),
+        id: "batch".into(),
+        calls: vec![ag2_core::ToolCall::new("tool", serde_json::json!({"n":1}))],
+    };
+    first
+        .append("id", &[delta("a"), pending.event()])
+        .await
+        .unwrap();
+    let mut invalid = pending.clone();
+    invalid.calls.clear();
+    assert!(!first.consume_approval(&invalid).await.unwrap());
+    let (x, y) = tokio::join!(
+        first.consume_approval(&pending),
+        second.consume_approval(&pending)
+    );
+    assert_ne!(x.unwrap(), y.unwrap());
+    assert_eq!(first.load("id").await.unwrap(), [delta("a")]);
+    first.replace("id", &[]).await.unwrap();
+}

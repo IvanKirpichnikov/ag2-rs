@@ -217,3 +217,23 @@ async fn tower_layer_trims_model_view_only() {
     assert_eq!(response.history().await.unwrap().len(), 4);
     assert_eq!(provider.requests()[1].messages.len(), 2);
 }
+
+#[tokio::test]
+async fn isolated_subagent_cannot_hide_a_parent_limit() {
+    let child = Agent::new("child", TestConfig::new(["never"]));
+    let model = TestConfig::new([
+        Step::from(ToolCall::new("task_child", json!({"objective":"question"}))),
+        Step::from("should not run"),
+    ]);
+    let answer = Agent::new("parent", model.clone())
+        .tool(child.as_tool("delegate"))
+        .limits(Limits {
+            max_depth: Some(0),
+            ..Default::default()
+        })
+        .ask("go")
+        .await;
+    assert!(matches!(answer, Err(Error::Limit(Limit::Depth))));
+    assert_eq!(model.requests().len(), 1);
+    assert!(child.provider().requests().is_empty());
+}

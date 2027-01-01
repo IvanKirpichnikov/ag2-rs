@@ -1,3 +1,4 @@
+use crate::execution::Turn;
 use crate::*;
 use froodi::DefaultScope;
 use froodi::async_impl::{Container, TypedContainer};
@@ -59,6 +60,14 @@ pub struct PendingApproval {
     pub conversation_id: String,
     pub id: String,
     pub calls: Vec<ToolCall>,
+}
+impl PendingApproval {
+    pub fn event(&self) -> Event {
+        Event::PendingApproval {
+            id: self.id.clone(),
+            calls: self.calls.clone(),
+        }
+    }
 }
 pub type ApprovalService = BoxCloneSyncService<ToolCall, bool, Error>;
 #[derive(Clone)]
@@ -333,10 +342,18 @@ impl<O: Output, P: Provider> Agent<O, P> {
                         }),
                         output: PhantomData,
                     };
-                    let reply = conversation
+                    let turn = Turn {
+                        conversation: &conversation,
+                        bus: conversation.config.bus.clone(),
+                        owner: Some(&req.context.scope),
+                    };
+                    let reply = turn
                         .execute::<O>(Start::Ask(text), budget, CancellationToken::new())
-                        .await?;
-                    Ok(Value::String(reply.body))
+                        .await;
+                    if !matches!(conversation.config.inheritance, Inheritance::SharedSession) {
+                        conversation.close().await;
+                    }
+                    Ok(Value::String(reply?.body))
                 }
             }),
         )
@@ -388,13 +405,24 @@ impl<D: Output> Conversation<D> {
         let conversation = self.clone();
         let token = CancellationToken::new();
         let cancel = token.clone();
+        let bus = Arc::new(RunEvents {
+            upstream: self.config.bus.clone(),
+            local: MemoryEventBus::default(),
+        });
+        let events = Arc::downgrade(&bus);
         let future = Box::pin(async move {
             let budget = Budget::new(conversation.config.limits.clone());
-            conversation.execute(start, budget, cancel).await
+            let turn = Turn {
+                conversation: &conversation,
+                bus,
+                owner: None,
+            };
+            turn.execute(start, budget, cancel).await
         });
         AgentRun {
             conversation: self.clone(),
             token,
+            events,
             future: Some(future),
             handle: None,
             detached: false,
@@ -467,6 +495,7 @@ type Join<O, D> = tokio::task::JoinHandle<RunResult<O, D>>;
 pub struct AgentRun<O = String, D = O> {
     pub conversation: Conversation<D>,
     token: CancellationToken,
+    events: Weak<RunEvents>,
     future: Option<BoxFuture<'static, RunResult<O, D>>>,
     handle: Option<Join<O, D>>,
     detached: bool,
@@ -477,7 +506,11 @@ impl<O: Output, D: Output> AgentRun<O, D> {
         capacity: usize,
         policy: OverflowPolicy,
     ) -> Result<Subscription, Error> {
-        self.conversation.subscribe(capacity, policy).await
+        self.events
+            .upgrade()
+            .ok_or(Error::Closed)?
+            .subscribe(self.conversation.id(), capacity, policy)
+            .await
     }
     pub fn start(&mut self) {
         if let Some(future) = self.future.take() {

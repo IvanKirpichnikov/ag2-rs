@@ -1,4 +1,23 @@
 //! Strongly typed Rust agents. Start with [Agent::new] and [tool].
+//!
+//! The output type is part of the agent contract.
+//!
+//! ```compile_fail,E0308
+//! use ag2::Agent;
+//! use ag2_testing::TestConfig;
+//! async fn invalid() {
+//!     let model = TestConfig::new(["42"]);
+//!     let agent = Agent::new("solver", model).response_schema::<u32>();
+//!     let _: String = agent.ask("answer").await.unwrap().content;
+//! }
+//! ```
+//!
+//! Function arguments exposed to a model must have a deserializer and JSON schema.
+//!
+//! ```compile_fail
+//! #[ag2::tool]
+//! fn invalid(file: std::fs::File) {}
+//! ```
 #![forbid(unsafe_code)]
 pub use ag2_core::*;
 pub use ag2_macros::tool;

@@ -1,5 +1,5 @@
 use crate::{Error, Limit, Usage};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -29,6 +29,7 @@ struct Node {
     limits: Limits,
     deadline: Option<Instant>,
     counts: Mutex<Counts>,
+    exhausted: OnceLock<Limit>,
 }
 impl Node {
     fn new(limits: Limits) -> Arc<Self> {
@@ -36,7 +37,11 @@ impl Node {
             deadline: limits.timeout.and_then(|d| Instant::now().checked_add(d)),
             limits,
             counts: Mutex::default(),
+            exhausted: OnceLock::new(),
         })
+    }
+    fn reject(&self, limit: Limit) -> Error {
+        Error::Limit(*self.exhausted.get_or_init(|| limit))
     }
 }
 /// Ancestors are locked in root-to-leaf order for atomic batch admission.
@@ -49,12 +54,22 @@ impl Budget {
     pub fn child(&self, limits: Limits) -> Result<Self, Error> {
         for (i, node) in self.0.iter().enumerate() {
             if node.limits.max_depth.is_some_and(|n| self.0.len() - i > n) {
-                return Err(Error::Limit(Limit::Depth));
+                return Err(node.reject(Limit::Depth));
             }
         }
         let mut path = self.0.clone();
         path.push(Node::new(limits));
         Ok(Self(path))
+    }
+    /// An ancestor's refusal must propagate through all descendants. A
+    /// child's own limits are outside its parent's path and can be isolated.
+    pub fn check(&self) -> Result<(), Error> {
+        for node in &self.0 {
+            if let Some(limit) = node.exhausted.get() {
+                return Err(Error::Limit(*limit));
+            }
+        }
+        Ok(())
     }
     pub fn deadline(&self) -> Option<Instant> {
         self.0.iter().filter_map(|n| n.deadline).min()
@@ -63,6 +78,7 @@ impl Budget {
         self.0.last().unwrap().counts.lock().unwrap().usage
     }
     pub fn tools(&self, n: usize) -> Result<(), Error> {
+        self.check()?;
         let mut counters = self
             .0
             .iter()
@@ -74,7 +90,7 @@ impl Budget {
                 .tool_calls
                 .is_some_and(|limit| state.tools.saturating_add(n) > limit)
             {
-                return Err(Error::Limit(Limit::ToolCalls));
+                return Err(node.reject(Limit::ToolCalls));
             }
         }
         for state in &mut counters {
@@ -83,6 +99,7 @@ impl Budget {
         Ok(())
     }
     pub fn reserve(&self, bound: Option<u64>) -> Result<Reservation, Error> {
+        self.check()?;
         let mut counters = self
             .0
             .iter()
@@ -91,7 +108,7 @@ impl Budget {
         let mut held = Vec::new();
         for (node, state) in self.0.iter().zip(&counters) {
             if node.limits.model_calls.is_some_and(|n| state.models >= n) {
-                return Err(Error::Limit(Limit::ModelCalls));
+                return Err(node.reject(Limit::ModelCalls));
             }
             let mut amount = 0;
             if let Some(tokens) = node.limits.tokens {
@@ -99,7 +116,7 @@ impl Budget {
                     .saturating_sub(state.usage.total())
                     .saturating_sub(state.reserved);
                 if remaining == 0 {
-                    return Err(Error::Limit(Limit::Tokens));
+                    return Err(node.reject(Limit::Tokens));
                 }
                 if matches!(node.limits.policy, TokenPolicy::Strict) {
                     amount = bound.ok_or_else(|| {
@@ -108,7 +125,7 @@ impl Budget {
                         )
                     })?;
                     if amount > remaining {
-                        return Err(Error::Limit(Limit::Tokens));
+                        return Err(node.reject(Limit::Tokens));
                     }
                 }
             }
@@ -131,7 +148,6 @@ pub(crate) struct Reservation {
 }
 impl Reservation {
     pub fn finish(mut self, usage: Usage) -> Result<(), Error> {
-        let mut exceeded = false;
         for (node, held) in self.budget.0.iter().zip(&mut self.held) {
             let mut counts = node.counts.lock().unwrap();
             counts.usage += usage;
@@ -139,15 +155,11 @@ impl Reservation {
                 && node.limits.tokens.is_some()
                 && usage.total() > *held
             {
-                exceeded = true;
+                node.reject(Limit::Tokens);
             }
             counts.reserved -= *held;
             *held = 0;
         }
-        if exceeded {
-            Err(Error::Limit(Limit::Tokens))
-        } else {
-            Ok(())
-        }
+        self.budget.check()
     }
 }

@@ -3,6 +3,7 @@ name = "ag2"
 description = "Typed conversational agents and multi-agent workflows in Rust"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [features]
@@ -43,4 +44,7 @@ ag2-testing.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
-trybuild = "1"
+
+[[example]]
+name = "team"
+required-features = ["network"]

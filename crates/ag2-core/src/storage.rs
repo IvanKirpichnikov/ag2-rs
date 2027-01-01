@@ -1,4 +1,4 @@
-use crate::{Error, Event};
+use crate::{Error, Event, PendingApproval};
 use async_trait::async_trait;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -14,6 +14,13 @@ pub trait History: Send + Sync + 'static {
     async fn load(&self, id: &str) -> Result<Vec<Event>, Error>;
     async fn append(&self, id: &str, events: &[Event]) -> Result<(), Error>;
     async fn replace(&self, id: &str, events: &[Event]) -> Result<(), Error>;
+    /// Atomically remove the last event if it is this pending approval.
+    /// A backend without atomic consumption must decline resumable approvals.
+    async fn consume_approval(&self, _pending: &PendingApproval) -> Result<bool, Error> {
+        Err(Error::Storage(
+            "history does not support atomic approval consumption".into(),
+        ))
+    }
 }
 #[derive(Default)]
 pub struct MemoryHistory(RwLock<HashMap<String, Vec<Event>>>);
@@ -34,6 +41,13 @@ impl History for MemoryHistory {
     async fn replace(&self, id: &str, events: &[Event]) -> Result<(), Error> {
         self.0.write().await.insert(id.into(), events.to_vec());
         Ok(())
+    }
+    async fn consume_approval(&self, pending: &PendingApproval) -> Result<bool, Error> {
+        let mut history = self.0.write().await;
+        let Some(events) = history.get_mut(&pending.conversation_id) else {
+            return Ok(false);
+        };
+        Ok(events.pop_if(|event| *event == pending.event()).is_some())
     }
 }
 
@@ -141,6 +155,30 @@ pub trait EventBus: Send + Sync + 'static {
         capacity: usize,
         policy: OverflowPolicy,
     ) -> Result<Subscription, Error>;
+}
+/// Each run has its own queue even when several turns share a conversation.
+/// Dropping the run's publisher closes these queues after their last event.
+pub(crate) struct RunEvents {
+    pub upstream: Arc<dyn EventBus>,
+    pub local: MemoryEventBus,
+}
+#[async_trait]
+impl EventBus for RunEvents {
+    async fn publish(&self, id: &str, event: Event) -> Result<(), Error> {
+        tokio::try_join!(
+            self.upstream.publish(id, event.clone()),
+            self.local.publish(id, event)
+        )?;
+        Ok(())
+    }
+    async fn subscribe(
+        &self,
+        id: &str,
+        capacity: usize,
+        policy: OverflowPolicy,
+    ) -> Result<Subscription, Error> {
+        self.local.subscribe(id, capacity, policy).await
+    }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OverflowPolicy {

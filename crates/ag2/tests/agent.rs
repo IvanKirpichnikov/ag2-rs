@@ -63,3 +63,69 @@ async fn pending_approval_is_bound_to_the_actual_tool_batch() {
     assert_eq!(config.requests()[1].messages[2].content, "5");
     assert!(agent.approve(*pending, true).await.is_err());
 }
+
+#[cfg(feature = "fs")]
+#[tokio::test]
+async fn restarted_workers_cannot_both_approve_the_same_batch() {
+    use ag2::storage::FsHistory;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let worker = |config| {
+        Agent::new("approver", config)
+            .history(Arc::new(FsHistory::new(dir.path())))
+            .tool(RegisteredTool::new(add).approval_required())
+    };
+    let pending = {
+        let agent = worker(TestConfig::new([ToolCall::new(
+            "add",
+            json!({"x":3, "y":4}),
+        )]));
+        let Err(Error::ApprovalRequired(pending)) = agent.ask("sum?").await else {
+            panic!()
+        };
+        serde_json::to_string(&pending).unwrap()
+    };
+    let first = worker(TestConfig::new(["seven"]));
+    let second = worker(TestConfig::new(["seven"]));
+    let (a, b) = tokio::join!(
+        first.approve(serde_json::from_str(&pending).unwrap(), true),
+        second.approve(serde_json::from_str(&pending).unwrap(), true),
+    );
+    let (reply, rejected) = match (a, b) {
+        (Ok(reply), Err(error)) | (Err(error), Ok(reply)) => (reply, error),
+        _ => panic!("exactly one worker must approve"),
+    };
+    assert!(matches!(rejected, Error::Config(_)));
+    assert_eq!(reply.body, "seven");
+    assert_eq!(
+        reply
+            .history()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, Event::ToolResult(_)))
+            .count(),
+        1
+    );
+    reply.conversation.close().await;
+}
+
+#[tokio::test]
+async fn approval_handler_can_deny_inline() {
+    let model = TestConfig::new([
+        Step::from(ToolCall::new("add", json!({"x":2,"y":3}))),
+        Step::from("stopped"),
+    ]);
+    let agent = Agent::new("approver", model.clone())
+        .tool(RegisteredTool::new(add).approval_required())
+        .approval_handler(ag2::tower::service_fn(|call: ToolCall| async move {
+            assert_eq!(call.name, "add");
+            Ok(false)
+        }));
+    let response = agent.ask("sum?").await.unwrap();
+    assert_eq!(response.body, "stopped");
+    assert_eq!(
+        model.requests()[1].messages[2].content,
+        "Tool call denied by user"
+    );
+}

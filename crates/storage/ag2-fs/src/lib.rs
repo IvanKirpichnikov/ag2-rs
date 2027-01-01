@@ -161,6 +161,26 @@ impl History for FsHistory {
             .run(true, move |root| replace_file(root, &path, &bytes))
             .await
     }
+
+    async fn consume_approval(&self, pending: &ag2_core::PendingApproval) -> Result<bool, Error> {
+        let path = history_path(&pending.conversation_id);
+        let marker = encode(&[pending.event()])?;
+        self.0
+            .run(true, move |root| {
+                let Some(bytes) = optional(root.read(&path))? else {
+                    return Ok(false);
+                };
+                let Some(prior) = bytes.strip_suffix(marker.as_slice()) else {
+                    return Ok(false);
+                };
+                if !prior.is_empty() && !prior.ends_with(b"\n") {
+                    return Ok(false);
+                }
+                replace_file(root, &path, prior)?;
+                Ok(true)
+            })
+            .await
+    }
 }
 
 /// A filesystem-backed virtual directory tree. A path such as `/log/a`

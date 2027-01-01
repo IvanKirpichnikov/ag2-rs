@@ -1,4 +1,4 @@
-use crate::{AgentContext, Budget, Error, ToolCall, ToolSchema};
+use crate::{AgentContext, Budget, Error, Scope, ToolCall, ToolSchema};
 use async_trait::async_trait;
 use froodi::async_impl::Container;
 use schemars::JsonSchema;
@@ -13,10 +13,26 @@ pub struct Context {
     pub conversation_id: String,
     pub call_id: String,
     pub container: Container,
+    pub(crate) scope: Arc<Scope>,
     pub(crate) parent: AgentContext,
     pub(crate) budget: Budget,
 }
 impl Context {
+    /// Run one operation in a nested Froodi Step and await its finalizers.
+    pub async fn step<T, F: Future<Output = Result<T, Error>>>(
+        &self,
+        operation: impl FnOnce(Context) -> F,
+    ) -> Result<T, Error> {
+        let scope = self.scope.child(froodi::DefaultScope::Step)?;
+        let result = operation(Context {
+            container: scope.container.clone(),
+            scope: scope.clone(),
+            ..self.clone()
+        })
+        .await;
+        scope.close().await;
+        result
+    }
     pub async fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, Error> {
         self.container
             .get::<T>()

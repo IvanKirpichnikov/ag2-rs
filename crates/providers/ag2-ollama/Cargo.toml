@@ -3,6 +3,7 @@ name = "ag2-ollama"
 description = "AG2 ollama HTTP provider"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

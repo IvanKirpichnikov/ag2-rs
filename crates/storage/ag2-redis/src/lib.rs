@@ -108,4 +108,17 @@ impl History for RedisHistory {
             .await
             .map_err(storage)
     }
+
+    async fn consume_approval(&self, pending: &ag2_core::PendingApproval) -> Result<bool, Error> {
+        redis::Script::new(
+            "if redis.call('LINDEX', KEYS[1], -1) ~= ARGV[1] then return 0 end
+             redis.call('RPOP', KEYS[1])
+             return 1",
+        )
+        .key(self.key(&pending.conversation_id))
+        .arg(serde_json::to_vec(&pending.event()).map_err(storage)?)
+        .invoke_async(&mut self.commands.clone())
+        .await
+        .map_err(storage)
+    }
 }

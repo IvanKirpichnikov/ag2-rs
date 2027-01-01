@@ -5,11 +5,25 @@ use crate::{
 use froodi::DefaultScope;
 use futures::{StreamExt, TryStreamExt, stream};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-impl<D: Output> Conversation<D> {
+pub(crate) struct Turn<'a, D> {
+    pub conversation: &'a Conversation<D>,
+    pub bus: Arc<dyn EventBus>,
+    pub owner: Option<&'a Scope>,
+}
+impl<D> std::ops::Deref for Turn<'_, D> {
+    type Target = Conversation<D>;
+    fn deref(&self) -> &Self::Target {
+        self.conversation
+    }
+}
+impl<D: Output> Turn<'_, D> {
     pub(crate) async fn execute<O: Output>(
         &self,
         start: Start,
@@ -22,6 +36,12 @@ impl<D: Output> Conversation<D> {
             guard=self.session.gate.lock()=>guard,
         };
         let request = self.session.scope.child(DefaultScope::Request)?;
+        if let Some(owner) = self.owner {
+            if !matches!(self.config.inheritance, Inheritance::SharedSession) {
+                owner.track(self.session.scope.clone())?;
+            }
+            owner.track(request.clone())?;
+        }
         let deadline = async {
             if let Some(time) = budget.deadline() {
                 tokio::time::sleep_until(time).await
@@ -43,7 +63,7 @@ impl<D: Output> Conversation<D> {
         self.config.history.append(self.id(), &batch).await?;
         events.extend_from_slice(&batch);
         for event in batch {
-            self.config.bus.publish(self.id(), event).await?;
+            self.bus.publish(self.id(), event).await?;
         }
         Ok(())
     }
@@ -94,12 +114,15 @@ impl<D: Output> Conversation<D> {
                         "approval does not match pending calls".into(),
                     ));
                 }
-                // Consume before executing. A restart can never treat a stale decision as fresh approval.
                 events.pop();
                 if outstanding(&events)? != pending.calls {
                     return Err(Error::Config("tool batch changed".into()));
                 }
-                cfg.history.replace(self.id(), &events).await?;
+                // The gate is local to this agent. Other workers can be
+                // approving the same batch through a shared history.
+                if !cfg.history.consume_approval(&pending).await? {
+                    return Err(Error::Config("approval expired".into()));
+                }
                 self.batch(&mut events, scope, budget, &mut errors, Some(allow), false)
                     .await?;
             }
@@ -141,7 +164,7 @@ impl<D: Output> Conversation<D> {
                 .clone()
                 .oneshot(ModelCall {
                     request,
-                    stream: DeltaSink::for_stream(cfg.bus.clone(), self.id()),
+                    stream: DeltaSink::for_stream(self.bus.clone(), self.id()),
                 })
                 .await?;
             reservation.finish(response.usage)?;
@@ -175,7 +198,7 @@ impl<D: Output> Conversation<D> {
                     content: decode(&response.content)?,
                     body: response.content,
                     usage: budget.usage(),
-                    conversation: self.clone(),
+                    conversation: self.conversation.clone(),
                     tool_errors: errors,
                 });
             }
@@ -252,33 +275,15 @@ impl<D: Output> Conversation<D> {
             Concurrency::Sequential => 1,
         };
         budget.tools(calls.len().saturating_sub(completed.len()))?;
-        let work=calls.iter().enumerate().filter(|(_,call)|!completed.contains_key(&call.id))
-            .map(|(i,call)|async move{
-                let result=self.invoke(call,scope,budget,approval).await;
-                let (value,error)=match result{
-                    Ok(value)=>(value,None),
-                    Err(e)=>{
-                        if matches!(e,Error::Cancelled|Error::ApprovalRequired(_))||
-                            (matches!(e,Error::Limit(_)) && cfg.child_failure==ChildFailure::Propagate){return Err(e);}
-                        let visible=match cfg.tool_errors{
-                            ToolErrors::Abort=>return Err(e),
-                            ToolErrors::Redact=>match &e{
-                                Error::Data(_)=>"Invalid tool arguments".to_string(),
-                                Error::Limit(_)=>"Subagent budget exhausted".to_string(),
-                                _=>"Tool execution failed".to_string(),
-                            },
-                            ToolErrors::Public(render)=>render(&e),
-                        };
-                        (Value::String(visible),Some(e))
-                    }
-                };
-                let mut event=Event::result(call,value);
-                if error.is_some() && let Event::ToolResult(record)=&mut event {
-                    record["__event__"]="ag2.events.tool_events.ToolErrorEvent".into();
-                    record["error"]=serde_json::json!({"__exception__":"RuntimeError","message":record["result"]["data"]["parts"][0]["content"]});
-                }
-                Ok::<_,Error>((i,event,error))
-            }).collect::<Vec<_>>();
+        let work = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| !completed.contains_key(&call.id))
+            .map(|(i, call)| async move {
+                let (event, error) = self.run_tool(call, scope, budget, approval).await?;
+                Ok::<_, Error>((i, event, error))
+            })
+            .collect::<Vec<_>>();
         let mut results = vec![None; calls.len()];
         for (i, c) in calls.iter().enumerate() {
             results[i] = completed.remove(&c.id);
@@ -297,6 +302,41 @@ impl<D: Output> Conversation<D> {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| Error::Task("incomplete tool batch".into()))?;
         self.record(events, vec![Event::results(&ordered)]).await
+    }
+
+    async fn run_tool(
+        &self,
+        call: &ToolCall,
+        scope: &Scope,
+        budget: &Budget,
+        approval: Option<bool>,
+    ) -> Result<(Event, Option<Error>), Error> {
+        let error = match self.invoke(call, scope, budget, approval).await {
+            Ok(value) => return Ok((Event::result(call, value), None)),
+            Err(e) => e,
+        };
+        budget.check()?;
+        if matches!(error, Error::Cancelled | Error::ApprovalRequired(_))
+            || (matches!(error, Error::Limit(_))
+                && self.config.child_failure == ChildFailure::Propagate)
+        {
+            return Err(error);
+        }
+        let visible = match self.config.tool_errors {
+            ToolErrors::Abort => return Err(error),
+            ToolErrors::Redact => match &error {
+                Error::Data(_) => "Invalid tool arguments".to_string(),
+                Error::Limit(_) => "Subagent budget exhausted".to_string(),
+                _ => "Tool execution failed".to_string(),
+            },
+            ToolErrors::Public(render) => render(&error),
+        };
+        let mut event = Event::result(call, Value::String(visible.clone()));
+        if let Event::ToolResult(record) = &mut event {
+            record["__event__"] = "ag2.events.tool_events.ToolErrorEvent".into();
+            record["error"] = serde_json::json!({"__exception__":"RuntimeError","message":visible});
+        }
+        Ok((event, Some(error)))
     }
 
     async fn invoke(
@@ -331,6 +371,7 @@ impl<D: Output> Conversation<D> {
             call_id: call.id.clone(),
             conversation_id: self.id().to_owned(),
             container: action.container.clone(),
+            scope: action.clone(),
             budget: budget.clone(),
             parent: AgentContext {
                 session: self.session.scope.clone(),

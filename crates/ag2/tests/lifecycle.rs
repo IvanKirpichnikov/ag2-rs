@@ -165,3 +165,81 @@ async fn retries_only_marked_tools_after_interruption() {
     assert_eq!(reply.body, "recovered");
     assert_eq!(config.requests()[0].messages[2].content, "secret");
 }
+
+#[tokio::test]
+async fn subscriptions_end_with_their_own_run_even_when_turns_are_queued() {
+    let agent = Agent::new("a", TestConfig::new(["first", "second"]));
+    let convo = agent.conversation().unwrap();
+    let mut all = convo.subscribe(8, OverflowPolicy::Wait).await.unwrap();
+    let first = convo.run("one");
+    let second = convo.run("two");
+    let mut events = second.subscribe(4, OverflowPolicy::Wait).await.unwrap();
+    first.result().await.unwrap();
+    second.result().await.unwrap();
+    assert!(matches!(events.recv().await, Some(Event::ModelRequest(_))));
+    assert!(matches!(events.recv().await, Some(Event::ModelResponse(_))));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap(),
+        None
+    );
+    for _ in 0..4 {
+        assert!(all.recv().await.is_some());
+    }
+    let idle = convo.run("cancel");
+    let mut stream = idle.subscribe(1, OverflowPolicy::Wait).await.unwrap();
+    drop(idle);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), stream.recv())
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tool]
+async fn hold_step(
+    context: Context,
+    Inject(entered): Inject<tokio::sync::Notify>,
+) -> Result<(), Error> {
+    context
+        .step(|step| async move {
+            step.get::<u16>().await?;
+            entered.notify_one();
+            std::future::pending::<Result<(), Error>>().await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn cancel_waits_for_nested_froodi_finalizers_in_child_first_order() {
+    use froodi::DefaultScope::Step as StepScope;
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = Container::new(registry! {
+        provide(App, || Ok(tokio::sync::Notify::new())),
+        provide(Action, || Ok(1u8), finalizer={
+            let order = order.clone();
+            move |_: Arc<u8>| order.lock().unwrap().push("action")
+        }),
+        provide(StepScope, |Inject(_): Inject<u8>| Ok(2u16), finalizer={
+            let order = order.clone();
+            move |_: Arc<u16>| order.lock().unwrap().push("step")
+        }),
+    });
+    let started = app.get::<tokio::sync::Notify>().await.unwrap();
+    let agent = Agent::new(
+        "a",
+        TestConfig::new([ToolCall::new("hold_step", json!({}))]),
+    )
+    .container(app.clone())
+    .tool(hold_step);
+    let mut run = agent.run("hold").unwrap();
+    run.start();
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .unwrap();
+    run.cancel().await.unwrap();
+    assert_eq!(*order.lock().unwrap(), ["step", "action"]);
+    app.close().await;
+}

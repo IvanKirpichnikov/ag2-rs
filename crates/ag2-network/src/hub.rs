@@ -430,3 +430,27 @@ impl Hub {
         Ok(count)
     }
 }
+
+impl Hub {
+    /// Register a text agent. History is partitioned by channel and participant.
+    pub async fn register_agent<P: ag2_core::Provider>(
+        &self,
+        agent: ag2_core::Agent<String, P>,
+    ) -> Result<()> {
+        self.register(agent.name().to_owned(), move |turn| {
+            let agent = agent.clone();
+            async move {
+                let id = format!("network-{}-{}", turn.channel_id, turn.speaker);
+                let conversation = agent
+                    .conversation_with_id(id)
+                    .map_err(|e| NetworkError::Handler(e.to_string()))?;
+                let reply = conversation
+                    .ask(turn.input)
+                    .await
+                    .map_err(|e| NetworkError::Handler(e.to_string()))?;
+                Ok(crate::Reply::text(reply.body))
+            }
+        })
+        .await
+    }
+}
