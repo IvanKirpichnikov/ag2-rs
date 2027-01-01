@@ -310,6 +310,29 @@ let agent = agent.tools(tools.clone());
 
 Параллельное исполнение инструментов включено по умолчанию. `Concurrency::Limited` ограничивает число одновременных вызовов, `Sequential` выполняет их по одному. Модель получает результаты в порядке исходных вызовов. По умолчанию детали ошибок остаются в `reply.tool_errors`. Обработчик `ToolErrors::Public` отвечает за очистку текста, передаваемого модели. Для промежуточной обработки применяйте Tower через `Agent::model_layer` и `RegisteredTool::layer`.
 
+## Ввод от человека
+
+Подключите асинхронный обработчик `HumanInputHandler::new` или создайте очередь `let (handler, mut inbox) = HumanInputHandler::channel(8)?;`. Передайте обработчик агенту через `.human_input(handler)` или одной реплике через `RunOptions`. В [примере для терминала](../../crates/ag2/examples/human.rs) клиент отвечает через stdin.
+
+```rust
+use ag2::{Context, HumanInputError, HumanQuestion, tool};
+use std::time::Duration;
+
+#[tool]
+async fn delivery(ctx: Context) -> Result<String, HumanInputError> {
+    let city = ctx.input("Destination?").await?;
+    let speed = ctx.ask(HumanQuestion::choice("Delivery?", ["normal", "fast"])?
+        .timeout(Duration::from_secs(60))).await?;
+    Ok(format!("{city} / {speed}"))
+}
+```
+
+- Для формы используйте `HumanQuestion::<Address>::new("Address?").validate(|a| a.valid())`. Типу нужны `Deserialize` и `JsonSchema`. Добавьте `#[serde(deny_unknown_fields)]`, если лишние поля запрещены. Схема описывает данные, а проверку выполняют десериализатор и правила приложения.
+- `inbox.recv().await` возвращает `PendingInput`. Отправьте клиенту `pending.request()` с текстом, схемой, идентификаторами и тайм-аутом в секундах. Сопоставьте аутентифицированного клиента с диалогом. Передайте идентификатор диалога, возвращённый ID вопроса и JSON в `pending.answer(chat.id(), &id, value)`. Метод `pending.decline(chat.id(), &id)` завершает ожидание отказом.
+- Неверную форму можно исправить до истечения срока. Отмена запуска, закрытие диалога при прямом запросе и успешный ответ делают повторный ответ недействительным. Время ожидания включает отправку в очередь или работу обработчика.
+- `chat.human().input(...)` запрашивает текст напрямую, а `ctx.human.ask(...)` доступен в динамических инструкциях и плагинах. Вопросы активны только в текущем процессе. История не записывает их автоматически. Результат инструмента виден модели и попадает в историю, поэтому возвращайте только нужные данные.
+- При отсутствии обработчика, отказе и истечении времени возвращается `HumanInputError`. Если инструмент передаёт ошибку выше, запуск останавливается без подстановки ответа. Для прерванного инструмента действуют обычные правила восстановления. Подтверждение действия остаётся отдельной операцией.
+
 ## Подтверждение и восстановление
 
 Зарегистрируйте `RegisteredTool::new(tool).approval_required()`. Сервис Tower в `.approval_handler(...)` может вернуть решение во время запроса. Без обработчика агент сохраняет пакет и возвращает `Error::ApprovalRequired(pending)`. Проверьте права пользователя и все аргументы. Для продолжения вызовите `agent.approve(*pending, allow).await`. Решение относится ко всем защищённым вызовам пакета. Встроенные хранилища атомарно снимают ожидающее подтверждение. Это защищает от двойного подтверждения, но внешний побочный эффект всё равно требует собственной идемпотентности.
@@ -412,6 +435,7 @@ target/compat-env/bin/python tests/compatibility/compare_responses.py
 target/compat-env/bin/python tests/compatibility/compare_context.py
 target/compat-env/bin/python tests/compatibility/compare_plugins.py
 target/compat-env/bin/python tests/compatibility/compare_spec.py
+target/compat-env/bin/python tests/compatibility/compare_human.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

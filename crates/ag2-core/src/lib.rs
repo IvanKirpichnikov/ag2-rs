@@ -7,6 +7,8 @@ mod observation;
 mod plugin;
 pub use observation::*;
 pub use plugin::*;
+mod human;
+pub use human::*;
 mod input;
 mod model;
 mod replay;

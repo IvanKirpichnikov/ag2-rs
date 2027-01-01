@@ -8,6 +8,8 @@ use tokio::sync::mpsc;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("human input: {0}")]
+    HumanInput(#[from] crate::HumanInputError),
     #[error("model provider: {0}")]
     Provider(String),
     #[error("storage: {0}")]

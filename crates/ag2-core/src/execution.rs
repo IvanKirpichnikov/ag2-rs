@@ -527,6 +527,9 @@ impl<D: Send + 'static> Turn<'_, D> {
             Err(e) => e,
         };
         budget.check()?;
+        if let Some(failure) = crate::human::input_failure(&error) {
+            return Err(failure.into());
+        }
         if matches!(error, Error::Cancelled | Error::ApprovalRequired(_))
             || (matches!(error, Error::Limit(_))
                 && self.config.child_failure == ChildFailure::Propagate)
@@ -579,6 +582,12 @@ impl<D: Send + 'static> Turn<'_, D> {
         }
         let action = round.scope.child(DefaultScope::Action)?;
         let context = Context {
+            human: HumanInput::bind(
+                self.context.human.as_ref(),
+                self.id(),
+                Some(&call.id),
+                &action,
+            ),
             call_id: call.id.clone(),
             variables: self.context.variables.clone(),
             conversation_id: self.id().to_owned(),

@@ -310,6 +310,29 @@ A conversation owns a `Session`, each turn gets a `Request`, and each tool invoc
 
 Tools run concurrently by default. `Concurrency::Limited` caps simultaneous calls and `Sequential` runs one at a time. Results reach the model in call order. Error details stay in `reply.tool_errors` by default. A `ToolErrors::Public` renderer is responsible for sanitizing text sent to the model. Add Tower layers through `Agent::model_layer` and `RegisteredTool::layer`.
 
+## Human input
+
+Install an async callback with `HumanInputHandler::new` or create a bounded inbox with `let (handler, mut inbox) = HumanInputHandler::channel(8)?;`. Pass the handler to the agent via `.human_input(handler)` or to a single run through `RunOptions`. The [terminal example](../../crates/ag2/examples/human.rs) reads the client's answer from stdin.
+
+```rust
+use ag2::{Context, HumanInputError, HumanQuestion, tool};
+use std::time::Duration;
+
+#[tool]
+async fn delivery(ctx: Context) -> Result<String, HumanInputError> {
+    let city = ctx.input("Destination?").await?;
+    let speed = ctx.ask(HumanQuestion::choice("Delivery?", ["normal", "fast"])?
+        .timeout(Duration::from_secs(60))).await?;
+    Ok(format!("{city} / {speed}"))
+}
+```
+
+- For a form use `HumanQuestion::<Address>::new("Address?").validate(|a| a.valid())`. Derive `Deserialize` and `JsonSchema`. Add `#[serde(deny_unknown_fields)]` to forbid extra fields. The schema describes the data. Deserialization and application rules enforce validity.
+- `inbox.recv().await` yields a `PendingInput`. Send `pending.request()` to the client with the question, schema, IDs and timeout in seconds. Authorize the client for a conversation. Supply that conversation ID, the returned question ID and the JSON value to `pending.answer(chat.id(), &id, value)`. Call `pending.decline(chat.id(), &id)` to decline.
+- Invalid submissions can be corrected until the deadline. Cancellation, explicit conversation closure for a direct request and successful submission invalidate later answers. The timeout covers queue delivery or the inline callback.
+- Ask directly via `chat.human().input(...)` or use `ctx.human.ask(...)` in dynamic prompts and plugins. Pending questions are process-local. History omits the exchange itself. A tool result reaches the model and history, so return only the necessary data.
+- Missing handlers, declines and timeouts produce a `HumanInputError`. A tool that propagates the error stops the run without inventing an answer. Normal tool recovery rules apply to interrupted calls. Tool approval is a separate operation.
+
 ## Approval and recovery
 
 Register `RegisteredTool::new(tool).approval_required()`. A Tower service in `.approval_handler(...)` can answer during a turn. Without a handler the agent persists the batch and returns `Error::ApprovalRequired(pending)`. Check the user's permissions and review all arguments. Resume via `agent.approve(*pending, allow).await`. The decision applies to all gated calls in the batch. Built-in histories consume the marker atomically to prevent duplicate decisions. External effects still need their own idempotency guarantees.
@@ -412,6 +435,7 @@ target/compat-env/bin/python tests/compatibility/compare_responses.py
 target/compat-env/bin/python tests/compatibility/compare_context.py
 target/compat-env/bin/python tests/compatibility/compare_plugins.py
 target/compat-env/bin/python tests/compatibility/compare_spec.py
+target/compat-env/bin/python tests/compatibility/compare_human.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

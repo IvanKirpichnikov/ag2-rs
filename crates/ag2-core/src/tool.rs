@@ -13,6 +13,7 @@ use tower::{ServiceExt, service_fn, util::BoxCloneSyncService};
 /// A dependency scope is private to one invocation. Models never receive this object.
 #[derive(Clone)]
 pub struct Context {
+    pub human: crate::HumanInput,
     pub conversation_id: String,
     pub call_id: String,
     pub variables: crate::Variables,
@@ -22,6 +23,18 @@ pub struct Context {
     pub(crate) budget: Budget,
 }
 impl Context {
+    pub async fn input(
+        &self,
+        message: impl Into<String>,
+    ) -> Result<String, crate::HumanInputError> {
+        self.human.input(message).await
+    }
+    pub async fn ask<T: Send + 'static>(
+        &self,
+        question: crate::HumanQuestion<T>,
+    ) -> Result<T, crate::HumanInputError> {
+        self.human.ask(question).await
+    }
     /// Run one operation in a nested Froodi Step and await its finalizers.
     pub async fn step<T, F: Future<Output = Result<T, Error>>>(
         &self,

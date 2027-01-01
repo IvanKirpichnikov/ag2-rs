@@ -18,6 +18,7 @@ pub(crate) struct Scope {
     pub container: Container,
     owned: bool,
     pub plugins: Mutex<crate::PluginCleanup>,
+    pub closed: tokio_util::sync::CancellationToken,
     children: Mutex<Vec<Arc<Scope>>>,
     cleanup: OnceLock<Shared<BoxFuture<'static, ()>>>,
 }
@@ -31,6 +32,7 @@ impl Scope {
             container,
             owned,
             plugins: Default::default(),
+            closed: Default::default(),
             children: Mutex::default(),
             cleanup: OnceLock::new(),
         })
@@ -73,6 +75,7 @@ impl Scope {
         let mut children = self.children.lock().unwrap();
         self.cleanup
             .get_or_init(|| {
+                self.closed.cancel();
                 let children = std::mem::take(&mut *children);
                 let container = self.container.clone();
                 let plugins = std::mem::take(&mut *self.plugins.lock().unwrap());

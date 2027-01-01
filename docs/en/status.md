@@ -13,6 +13,7 @@ Development of version `0.1.0` follows the [port roadmap](roadmap.md). The works
 | [Turn context](guide.md#turn-context) | Dynamic instructions, Froodi, agent, conversation and run options | Three variable scopes across delegations. Each turn gets a fresh context |
 | [Plugins](guide.md#plugins) | Instructions, dynamic tools, cleanup handlers | The catalog refreshes before each model call. Resumption checks the tool source |
 | [AgentSpec](guide.md#portable-agentspec) | Python exchange, tool binding, model selection in `AgentManifest` | Application-supplied configuration and credentials. Imported schemas return the raw text |
+| [Human input](guide.md#human-input) | Text, choices, typed forms, bounded inbox and callback | In-process until answered, declined, cancelled or timed out |
 | Tools | `#[tool]`, `Tool`, Froodi, Tower layers, limits, approvals and recovery | Rust checks input and result types. Missing tool dependencies surface at invocation |
 | Models | OpenAI Responses and Chat Completions, Anthropic, Gemini, Ollama, Mistral, xAI, Z.ai, DashScope, Vertex AI, Bedrock and TypeSafe | HTTP tests with local fixtures including SSE, NDJSON and AWS EventStream. Live models and accounts remain unverified |
 | Storage | Memory, Unix files, Redis, Pub/Sub and JSONL logs | Use one conversation owner for ordinary turns. Atomic approval consumption specifically prevents duplicate decisions |

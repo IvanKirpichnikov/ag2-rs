@@ -15,6 +15,7 @@ use std::{
 /// Trusted extension code has access to the run's bindings and Froodi Request.
 #[derive(Clone)]
 pub struct PluginContext {
+    pub human: crate::HumanInput,
     pub agent: Arc<str>,
     pub conversation_id: Arc<str>,
     pub variables: Variables,
@@ -167,6 +168,7 @@ impl ActivePlugins {
             _ => crate::replay::trigger(history).cloned(),
         };
         let mut ctx = PluginContext {
+            human: crate::HumanInput::bind(run.human.as_ref(), id, None, scope),
             agent: cfg.name.as_str().into(),
             conversation_id: id.into(),
             variables: run.variables.clone(),

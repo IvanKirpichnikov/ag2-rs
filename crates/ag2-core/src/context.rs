@@ -30,6 +30,7 @@ struct Declaration {
 pub struct RunOptions {
     declarations: Vec<Declaration>,
     plugins: Vec<crate::Plugin>,
+    pub(crate) human: Option<crate::HumanInputHandler>,
     pub(crate) max_output_tokens: Option<u64>,
     prompt: Option<String>,
 }
@@ -37,6 +38,11 @@ pub struct RunOptions {
 impl RunOptions {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Route questions from this run to a client. Tool approvals remain independent.
+    pub fn human_input(mut self, handler: crate::HumanInputHandler) -> Self {
+        self.human = Some(handler);
+        self
     }
     /// Append a run-scoped plugin after those installed at earlier levels.
     pub fn plugin(mut self, plugin: crate::Plugin) -> Self {
@@ -76,6 +82,9 @@ impl RunOptions {
     pub(crate) fn extend(&mut self, other: Self) {
         self.declarations.extend(other.declarations);
         self.plugins.extend(other.plugins);
+        if other.human.is_some() {
+            self.human = other.human;
+        }
         if other.max_output_tokens.is_some() {
             self.max_output_tokens = other.max_output_tokens;
         }
@@ -120,6 +129,7 @@ impl RunOptions {
         }
         Ok(RunContext {
             plugins: self.plugins.clone(),
+            human: self.human.clone(),
             variables: Variables(Arc::new(RwLock::new(bindings))),
             max_output_tokens: self.max_output_tokens,
             prompt: self.prompt.clone(),
@@ -193,6 +203,7 @@ impl Variables {
 
 pub(crate) struct RunContext {
     pub plugins: Vec<crate::Plugin>,
+    pub human: Option<crate::HumanInputHandler>,
     pub variables: Variables,
     pub max_output_tokens: Option<u64>,
     pub prompt: Option<String>,
@@ -202,6 +213,7 @@ pub(crate) struct RunContext {
 /// selected variables. This view cannot enumerate other invocation values.
 #[derive(Clone)]
 pub struct PromptContext {
+    pub human: crate::HumanInput,
     pub event: Arc<Event>,
     pub conversation_id: Arc<str>,
     pub instructions: String,
@@ -252,6 +264,7 @@ impl DynamicPrompt {
             .filter_map(|k| run.variables.get(k).map(|v| (k.clone(), v)))
             .collect();
         (self.render)(PromptContext {
+            human: crate::HumanInput::bind(run.human.as_ref(), id, None, scope),
             event,
             conversation_id: id.into(),
             instructions: instructions.into(),

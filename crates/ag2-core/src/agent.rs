@@ -323,6 +323,10 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
         self.config_mut().child_failure = policy;
         self
     }
+    /// Route human questions independently from the approval handler.
+    pub fn human_input(self, handler: HumanInputHandler) -> Self {
+        self.options(RunOptions::new().human_input(handler))
+    }
     pub fn approval_handler<S>(mut self, handler: S) -> Self
     where
         S: Service<ToolCall, Response = bool, Error = Error> + Clone + Send + Sync + 'static,
@@ -526,6 +530,15 @@ impl<D: Send + 'static> Conversation<D> {
     pub fn options(mut self, options: RunOptions) -> Self {
         Arc::make_mut(&mut self.config).options.extend(options);
         self
+    }
+    /// Ask directly from the application without sending a message to the model.
+    pub fn human(&self) -> HumanInput {
+        HumanInput::bind(
+            self.config.options.human.as_ref(),
+            self.id(),
+            None,
+            &self.session.scope,
+        )
     }
     pub fn id(&self) -> &str {
         &self.session.id
