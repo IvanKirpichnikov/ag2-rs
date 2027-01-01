@@ -1,0 +1,17 @@
+[package]
+name = "ag2-http"
+description = "Shared HTTP transport and JSON streaming for AG2 providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+test-support = ["dep:tokio"]
+
+[dependencies]
+ag2-core.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, optional = true }
+uuid.workspace = true

@@ -1,0 +1,246 @@
+//! Anthropic Messages API. Uses `ANTHROPIC_API_KEY` and posts to `/v1/messages`.
+#![forbid(unsafe_code)]
+
+use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Provider, Role};
+use ag2_http::{Framing, Settings, append, object_schema, provider_config, tool_call, walk_schema};
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+provider_config!(
+    /// Claude Messages provider. The default generation limit is 4096 tokens.
+    AnthropicConfig,
+    "Anthropic",
+    "https://api.anthropic.com"
+);
+
+fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
+    let mut system = vec![];
+    let mut messages: Vec<Value> = vec![];
+    let mut pending = vec![];
+    for message in request.messages {
+        if message.role == Role::Tool {
+            let id = message
+                .tool_call_id
+                .ok_or_else(|| config.error("tool result missing call id"))?;
+            pending.push(json!({"type":"tool_result","tool_use_id":id,"content":message.content}));
+            continue;
+        }
+        if !pending.is_empty() {
+            messages.push(json!({"role":"user","content":pending}));
+            pending.clear();
+        }
+        match message.role {
+            Role::System => system.push(message.content),
+            Role::Assistant => {
+                let mut blocks: Vec<_> = message.metadata["anthropic_thinking"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| {
+                        matches!(
+                            block["type"].as_str(),
+                            Some("thinking" | "redacted_thinking")
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                if !message.content.is_empty() {
+                    blocks.push(json!({"type":"text","text":message.content}));
+                }
+                blocks.extend(message.tool_calls.into_iter().map(|call| {
+                    json!({
+                        "type":"tool_use","id":call.id,"name":call.name,"input":call.arguments
+                    })
+                }));
+                messages.push(json!({"role":"assistant","content":blocks}));
+            }
+            Role::User => messages.push(json!({"role":"user","content":message.content})),
+            Role::Tool => unreachable!(),
+        }
+    }
+    if !pending.is_empty() {
+        messages.push(json!({"role":"user","content":pending}));
+    }
+    let mut body = json!({"model":config.model,"messages":messages,"stream":config.streaming,
+        "max_tokens": request.max_output_tokens.or(config.max_output_tokens).unwrap_or(4096)});
+    if !system.is_empty() {
+        body["system"] = json!(system.join("\n"));
+    }
+    config.sampling(&mut body, "top_p");
+    if !request.tools.is_empty() {
+        body["tools"] = request.tools.iter().map(|tool| json!({
+            "name":tool.name,"description":tool.description,"input_schema":object_schema(&tool.parameters)
+        })).collect();
+    }
+    if let Some(mut schema) = request.response_schema {
+        walk_schema(&mut schema, |node| {
+            if node.get("type").is_some_and(|ty| ty == "object") {
+                node.insert("additionalProperties".into(), json!(false));
+            }
+        });
+        body["output_config"]["format"] = json!({"type":"json_schema","schema":schema});
+    }
+    Ok(body)
+}
+
+#[derive(Default)]
+struct Block {
+    value: Value,
+    partial: String,
+}
+
+fn extend(target: &mut Value, text: &Value) {
+    if let Some(fragment) = text.as_str() {
+        if let Value::String(current) = target {
+            current.push_str(fragment);
+        } else {
+            *target = text.clone();
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for AnthropicConfig {
+    async fn complete(
+        &self,
+        request: ModelRequest,
+        sink: DeltaSink,
+    ) -> Result<ModelResponse, Error> {
+        let config = &self.0;
+        let path = if config.base_url.trim_end_matches('/').ends_with("/v1") {
+            "messages"
+        } else {
+            "v1/messages"
+        };
+        let request = config
+            .request(path, body(config, request)?)?
+            .header("anthropic-version", "2023-06-01")
+            .header("x-api-key", config.key_header(&["ANTHROPIC_API_KEY"])?);
+        let mut events = config.send(request, Framing::Sse).await?;
+        let mut out = ModelResponse::default();
+        out.metadata["provider"] = json!("anthropic");
+        let mut blocks = BTreeMap::<u64, Block>::new();
+        let mut usage = json!({});
+        let mut done = false;
+        while let Some(event) = events.next().await? {
+            let index = event["index"].as_u64().unwrap_or_default();
+            let message = if event["type"] == "message_start" {
+                &event["message"]
+            } else {
+                &event
+            };
+            if let Some(fields) = message["usage"].as_object() {
+                for (key, value) in fields {
+                    if value.is_u64() {
+                        usage[key] = value.clone();
+                    }
+                }
+            }
+            for (key, field) in [
+                ("id", "response_id"),
+                ("model", "model"),
+                ("stop_reason", "finish_reason"),
+            ] {
+                if !message[key].is_null() {
+                    out.metadata[field] = message[key].clone();
+                }
+            }
+            if !config.streaming {
+                for (index, value) in message["content"]
+                    .as_array()
+                    .ok_or_else(|| config.error("missing content"))?
+                    .iter()
+                    .enumerate()
+                {
+                    blocks.entry(index as u64).or_default().value = value.clone();
+                }
+                done = true;
+                break;
+            }
+            match event["type"].as_str() {
+                Some("message_stop") => {
+                    done = true;
+                    break;
+                }
+                Some("message_delta") => {
+                    if !event["delta"]["stop_reason"].is_null() {
+                        out.metadata["finish_reason"] = event["delta"]["stop_reason"].clone();
+                    }
+                }
+                Some("content_block_start") => {
+                    let block = &event["content_block"];
+                    blocks.entry(index).or_default().value = block.clone();
+                    if let Some(text) = block["text"].as_str() {
+                        append(&mut out, &sink, text, true).await?;
+                    }
+                }
+                Some("content_block_delta") => {
+                    let delta = &event["delta"];
+                    let block = blocks.entry(index).or_default();
+                    match delta["type"].as_str() {
+                        Some("text_delta") => {
+                            append(
+                                &mut out,
+                                &sink,
+                                delta["text"].as_str().unwrap_or_default(),
+                                true,
+                            )
+                            .await?
+                        }
+                        Some("input_json_delta") => block
+                            .partial
+                            .push_str(delta["partial_json"].as_str().unwrap_or_default()),
+                        Some("thinking_delta") => {
+                            extend(&mut block.value["thinking"], &delta["thinking"])
+                        }
+                        Some("signature_delta") => {
+                            extend(&mut block.value["signature"], &delta["signature"])
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !done {
+            return Err(config.error("incomplete response stream"));
+        }
+        let mut thinking = vec![];
+        for block in blocks.into_values() {
+            let item = block.value;
+            match item["type"].as_str() {
+                Some("text") if !config.streaming => out
+                    .content
+                    .push_str(item["text"].as_str().unwrap_or_default()),
+                Some("tool_use") => {
+                    let arguments = if block.partial.is_empty() {
+                        item["input"].clone()
+                    } else {
+                        Value::String(block.partial)
+                    };
+                    out.tool_calls.push(tool_call(
+                        item["id"].as_str().unwrap_or_default(),
+                        item["name"].as_str().unwrap_or_default(),
+                        arguments,
+                    )?);
+                }
+                Some("thinking" | "redacted_thinking") => thinking.push(item),
+                _ => {}
+            }
+        }
+        if !thinking.is_empty() {
+            out.metadata["anthropic_thinking"] = json!(thinking);
+        }
+        out.usage.input_tokens = [
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ]
+        .iter()
+        .filter_map(|&key| usage[key].as_u64())
+        .fold(0, u64::saturating_add);
+        out.usage.output_tokens = usage["output_tokens"].as_u64().unwrap_or_default();
+        Ok(out)
+    }
+}

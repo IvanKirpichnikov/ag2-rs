@@ -1,0 +1,46 @@
+[package]
+name = "ag2"
+description = "Typed conversational agents and multi-agent workflows in Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+testing = ["dep:ag2-testing"]
+network = ["dep:ag2-network"]
+tools = ["dep:ag2-tools"]
+knowledge = ["dep:ag2-knowledge"]
+middleware = ["dep:ag2-middleware"]
+openai = ["dep:ag2-openai"]
+anthropic = ["dep:ag2-anthropic"]
+gemini = ["dep:ag2-gemini"]
+ollama = ["dep:ag2-ollama"]
+fs = ["dep:ag2-fs"]
+redis = ["dep:ag2-redis"]
+full = ["testing","network","tools","knowledge","middleware","openai","anthropic","gemini","ollama","fs","redis"]
+
+[dependencies]
+ag2-core.workspace = true
+ag2-macros.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+schemars.workspace = true
+ag2-testing = { workspace = true, optional = true }
+ag2-network = { workspace = true, optional = true }
+ag2-tools = { workspace = true, optional = true }
+ag2-knowledge = { workspace = true, optional = true }
+ag2-middleware = { workspace = true, optional = true }
+ag2-openai = { path = "../providers/ag2-openai", version = "=0.1.0", optional = true }
+ag2-anthropic = { path = "../providers/ag2-anthropic", version = "=0.1.0", optional = true }
+ag2-gemini = { path = "../providers/ag2-gemini", version = "=0.1.0", optional = true }
+ag2-ollama = { path = "../providers/ag2-ollama", version = "=0.1.0", optional = true }
+ag2-fs = { path = "../storage/ag2-fs", version = "=0.1.0", optional = true }
+ag2-redis = { path = "../storage/ag2-redis", version = "=0.1.0", optional = true }
+
+[dev-dependencies]
+ag2-testing.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+trybuild = "1"

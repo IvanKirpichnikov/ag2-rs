@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/ag2-*", "crates/ag2", "crates/storage/ag2-*", "crates/providers/ag2-*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+ag2-core = { path = "crates/ag2-core", version = "=0.1.0" }
+ag2-testing = { path = "crates/ag2-testing", version = "=0.1.0" }
+ag2-macros = { path = "crates/ag2-macros", version = "=0.1.0" }
+ag2-knowledge = { path = "crates/ag2-knowledge", version = "=0.1.0" }
+ag2-tools = { path = "crates/ag2-tools", version = "=0.1.0" }
+ag2-middleware = { path = "crates/ag2-middleware", version = "=0.1.0" }
+ag2-network = { path = "crates/ag2-network", version = "=0.1.0" }
+async-trait = "0.1"
+froodi = { version = "=1.0.0-beta.20", features = ["async"] }
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util", "limit", "timeout"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[profile.dev]
+debug = 0

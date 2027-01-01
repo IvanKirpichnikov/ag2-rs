@@ -1,0 +1,9 @@
+[package]
+name = "ag2-testing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ag2-core.workspace = true
+async-trait.workspace = true

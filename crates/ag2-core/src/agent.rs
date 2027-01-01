@@ -1,0 +1,517 @@
+use crate::*;
+use froodi::DefaultScope;
+use froodi::async_impl::{Container, TypedContainer};
+use futures::future::BoxFuture;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    any::TypeId,
+    collections::{BTreeMap, HashMap},
+    marker::PhantomData,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
+use tower::{Layer, Service, service_fn, util::BoxCloneSyncService};
+
+pub trait Output: DeserializeOwned + JsonSchema + Send + Sync + 'static {}
+impl<T: DeserializeOwned + JsonSchema + Send + Sync + 'static> Output for T {}
+
+#[derive(Default, Clone, Copy)]
+pub enum Concurrency {
+    #[default]
+    Parallel,
+    Limited(NonZeroUsize),
+    Sequential,
+}
+#[derive(Default, Clone, Copy)]
+pub enum ToolErrors {
+    #[default]
+    Redact,
+    Abort,
+    Public(fn(&Error) -> String),
+}
+#[derive(Default, Clone, Copy)]
+pub enum Recovery {
+    #[default]
+    IdempotentOnly,
+    Manual,
+    RetryAll,
+}
+#[derive(Default, Clone, Copy)]
+pub enum Inheritance {
+    #[default]
+    SharedApp,
+    SharedSession,
+    Independent,
+}
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum ChildFailure {
+    #[default]
+    Isolate,
+    Propagate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingApproval {
+    pub conversation_id: String,
+    pub id: String,
+    pub calls: Vec<ToolCall>,
+}
+pub type ApprovalService = BoxCloneSyncService<ToolCall, bool, Error>;
+#[derive(Clone)]
+pub struct ModelCall {
+    pub request: ModelRequest,
+    pub stream: DeltaSink,
+}
+pub type ModelService = BoxCloneSyncService<ModelCall, ModelResponse, Error>;
+type Bound = Arc<dyn Fn(&ModelRequest) -> Option<u64> + Send + Sync>;
+#[derive(Clone)]
+pub(crate) struct Config {
+    pub name: String,
+    pub prompt: String,
+    pub model: ModelService,
+    pub bound: Bound,
+    pub tools: BTreeMap<String, RegisteredTool>,
+    pub history: Arc<dyn History>,
+    pub bus: Arc<dyn EventBus>,
+    pub app: Arc<Scope>,
+    pub sessions: Arc<Mutex<HashMap<String, Weak<Session>>>>,
+    pub concurrency: Concurrency,
+    pub tool_errors: ToolErrors,
+    pub limits: Limits,
+    pub recovery: Recovery,
+    pub approval: Option<ApprovalService>,
+    pub inheritance: Inheritance,
+    pub child_failure: ChildFailure,
+    pub max_output_tokens: Option<u64>,
+}
+pub(crate) struct Session {
+    pub id: String,
+    pub scope: Arc<Scope>,
+    pub gate: AsyncMutex<()>,
+}
+/// Agents are immutable recipes for independently scoped conversations.
+pub struct Agent<O = String, P = DynProvider> {
+    pub(crate) config: Arc<Config>,
+    provider: Arc<P>,
+    output: PhantomData<fn() -> O>,
+}
+impl<O, P> Clone for Agent<O, P> {
+    fn clone(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            provider: self.provider.clone(),
+            output: PhantomData,
+        }
+    }
+}
+
+impl<P: Provider> Agent<String, P> {
+    pub fn new(name: impl Into<String>, provider: P) -> Self {
+        let provider = Arc::new(provider);
+        let client = provider.clone();
+        let meter = provider.clone();
+        let config = Config {
+            name: name.into(),
+            prompt: String::new(),
+            model: BoxCloneSyncService::new(service_fn(move |call: ModelCall| {
+                let client = client.clone();
+                async move { client.complete(call.request, call.stream).await }
+            })),
+            bound: Arc::new(move |req| meter.token_bound(req)),
+            history: Arc::new(MemoryHistory::default()),
+            bus: Arc::new(MemoryEventBus::default()),
+            app: Scope::root(),
+            sessions: Default::default(),
+            tools: Default::default(),
+            limits: Default::default(),
+            concurrency: Default::default(),
+            tool_errors: Default::default(),
+            inheritance: Default::default(),
+            child_failure: Default::default(),
+            recovery: Default::default(),
+            max_output_tokens: None,
+            approval: None,
+        };
+        Self {
+            config: Arc::new(config),
+            provider,
+            output: PhantomData,
+        }
+    }
+}
+impl<O: Output, P: Provider> Agent<O, P> {
+    fn config_mut(&mut self) -> &mut Config {
+        Arc::make_mut(&mut self.config)
+    }
+    pub fn name(&self) -> &str {
+        &self.config.name
+    }
+    pub fn provider(&self) -> &P {
+        &self.provider
+    }
+    pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.config_mut().prompt = prompt.into();
+        self
+    }
+    pub fn response_schema<T: Output>(self) -> Agent<T, P> {
+        Agent {
+            provider: self.provider,
+            config: self.config,
+            output: PhantomData,
+        }
+    }
+    pub fn tool(mut self, tool: impl Into<RegisteredTool>) -> Self {
+        let tool = tool.into();
+        self.config_mut()
+            .tools
+            .insert(tool.schema.name.clone(), tool);
+        self
+    }
+    pub fn tools(self, tools: impl IntoIterator<Item = RegisteredTool>) -> Self {
+        tools.into_iter().fold(self, Self::tool)
+    }
+    pub fn history(mut self, history: Arc<dyn History>) -> Self {
+        self.config_mut().history = history;
+        self
+    }
+    pub fn event_bus(mut self, bus: Arc<dyn EventBus>) -> Self {
+        self.config_mut().bus = bus;
+        self
+    }
+    pub fn container(mut self, app: Container) -> Self {
+        let cfg = self.config_mut();
+        cfg.app = Scope::new(app, false);
+        cfg.sessions = Default::default();
+        self
+    }
+    /// The caller retains ownership of the App scope and its finalizers.
+    pub fn typed_container<T>(self, app: TypedContainer<T>) -> Self {
+        self.container(app.into_container())
+    }
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.config_mut().limits = limits;
+        self
+    }
+    pub fn max_output_tokens(mut self, limit: u64) -> Self {
+        self.config_mut().max_output_tokens = Some(limit);
+        self
+    }
+    pub fn concurrency(mut self, policy: Concurrency) -> Self {
+        self.config_mut().concurrency = policy;
+        self
+    }
+    pub fn tool_errors(mut self, policy: ToolErrors) -> Self {
+        self.config_mut().tool_errors = policy;
+        self
+    }
+    pub fn recovery(mut self, policy: Recovery) -> Self {
+        self.config_mut().recovery = policy;
+        self
+    }
+    pub fn inheritance(mut self, policy: Inheritance) -> Self {
+        self.config_mut().inheritance = policy;
+        self
+    }
+    pub fn child_failure(mut self, policy: ChildFailure) -> Self {
+        self.config_mut().child_failure = policy;
+        self
+    }
+    pub fn approval_handler<S>(mut self, handler: S) -> Self
+    where
+        S: Service<ToolCall, Response = bool, Error = Error> + Clone + Send + Sync + 'static,
+        S::Future: Send + 'static,
+    {
+        self.config_mut().approval = Some(BoxCloneSyncService::new(handler));
+        self
+    }
+    pub fn model_layer<L, S>(mut self, layer: L) -> Self
+    where
+        L: Layer<ModelService, Service = S>,
+        S: Service<ModelCall, Response = ModelResponse, Error = Error>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+        S::Future: Send + 'static,
+    {
+        self.config_mut().model = BoxCloneSyncService::new(layer.layer(self.config.model.clone()));
+        self
+    }
+    pub fn conversation(&self) -> Result<Conversation<O>, Error> {
+        self.conversation_with_id(new_id())
+    }
+    pub fn conversation_with_id(&self, id: impl Into<String>) -> Result<Conversation<O>, Error> {
+        let id = id.into();
+        if id.is_empty() {
+            return Err(Error::Config("empty conversation id".into()));
+        }
+        let mut sessions = self.config.sessions.lock().unwrap();
+        sessions.retain(|_, s| s.strong_count() > 0);
+        let session = if let Some(session) = sessions.get(&id).and_then(Weak::upgrade) {
+            session
+        } else {
+            let session = Arc::new(Session {
+                id: id.clone(),
+                scope: self.config.app.child(DefaultScope::Session)?,
+                gate: Default::default(),
+            });
+            sessions.insert(id, Arc::downgrade(&session));
+            session
+        };
+        Ok(Conversation {
+            config: self.config.clone(),
+            session,
+            output: PhantomData,
+        })
+    }
+    pub async fn ask(&self, text: impl Into<String>) -> Result<AgentReply<O>, Error> {
+        self.conversation()?.ask(text).await
+    }
+    pub async fn ask_as<T: Output>(
+        &self,
+        text: impl Into<String>,
+    ) -> Result<AgentReply<T, O>, Error> {
+        self.conversation()?.ask_as(text).await
+    }
+    pub fn run(&self, text: impl Into<String>) -> Result<AgentRun<O>, Error> {
+        Ok(self.conversation()?.run(text))
+    }
+    pub async fn resume(&self, events: Vec<Event>) -> Result<AgentReply<O>, Error> {
+        self.conversation()?.resume(events).await
+    }
+    pub async fn approve(
+        &self,
+        pending: PendingApproval,
+        allow: bool,
+    ) -> Result<AgentReply<O>, Error> {
+        self.conversation_with_id(&pending.conversation_id)?
+            .approve(pending, allow)
+            .await
+    }
+    pub fn as_tool(&self, description: impl Into<String>) -> RegisteredTool {
+        let child = self.clone();
+        let schema = ToolSchema {
+            name: format!("task_{}", self.name()),
+            description: description.into(),
+            parameters: json!({"type":"object","properties":{"objective":{"type":"string"},"context":{"type":"string"}},"required":["objective"],"additionalProperties":false}),
+            output_schema: Some(json!({"type":"string"})),
+        };
+        RegisteredTool::dynamic(
+            schema,
+            service_fn(move |req: ToolRequest| {
+                let child = child.clone();
+                async move {
+                    let args = req.call.arguments;
+                    let mut text = args["objective"]
+                        .as_str()
+                        .ok_or_else(|| Error::Config("missing objective".into()))?
+                        .to_owned();
+                    if let Some(context) = args["context"].as_str() {
+                        text.push('\n');
+                        text.push_str(context);
+                    }
+                    let parent = req.context.parent;
+                    let budget = req.context.budget.child(child.config.limits.clone())?;
+                    let mut config = (*child.config).clone();
+                    if !matches!(config.inheritance, Inheritance::Independent) {
+                        config.app = parent.app.clone();
+                    }
+                    let scope = match config.inheritance {
+                        Inheritance::SharedSession => parent.session,
+                        _ => config.app.child(DefaultScope::Session)?,
+                    };
+                    let conversation = Conversation::<O> {
+                        config: Arc::new(config),
+                        session: Arc::new(Session {
+                            id: new_id(),
+                            scope,
+                            gate: Default::default(),
+                        }),
+                        output: PhantomData,
+                    };
+                    let reply = conversation
+                        .execute::<O>(Start::Ask(text), budget, CancellationToken::new())
+                        .await?;
+                    Ok(Value::String(reply.body))
+                }
+            }),
+        )
+    }
+}
+
+pub(crate) fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+pub struct Conversation<D = String> {
+    pub(crate) config: Arc<Config>,
+    pub(crate) session: Arc<Session>,
+    output: PhantomData<fn() -> D>,
+}
+impl<D> Clone for Conversation<D> {
+    fn clone(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            session: self.session.clone(),
+            output: PhantomData,
+        }
+    }
+}
+pub(crate) enum Start {
+    Ask(String),
+    Resume(Vec<Event>),
+    Approve(PendingApproval, bool),
+    Recover,
+}
+impl<D: Output> Conversation<D> {
+    pub fn id(&self) -> &str {
+        &self.session.id
+    }
+    pub async fn close(&self) {
+        let _guard = self.session.gate.lock().await;
+        self.session.scope.close().await;
+    }
+    pub async fn history(&self) -> Result<Vec<Event>, Error> {
+        self.config.history.load(self.id()).await
+    }
+    pub async fn subscribe(
+        &self,
+        capacity: usize,
+        policy: OverflowPolicy,
+    ) -> Result<Subscription, Error> {
+        self.config.bus.subscribe(self.id(), capacity, policy).await
+    }
+    fn launch<O: Output>(&self, start: Start) -> AgentRun<O, D> {
+        let conversation = self.clone();
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        let future = Box::pin(async move {
+            let budget = Budget::new(conversation.config.limits.clone());
+            conversation.execute(start, budget, cancel).await
+        });
+        AgentRun {
+            conversation: self.clone(),
+            token,
+            future: Some(future),
+            handle: None,
+            detached: false,
+        }
+    }
+    pub fn run(&self, text: impl Into<String>) -> AgentRun<D> {
+        self.launch(Start::Ask(text.into()))
+    }
+    pub async fn ask(&self, text: impl Into<String>) -> Result<AgentReply<D>, Error> {
+        self.run(text).result().await
+    }
+    pub async fn ask_as<O: Output>(
+        &self,
+        text: impl Into<String>,
+    ) -> Result<AgentReply<O, D>, Error> {
+        self.launch::<O>(Start::Ask(text.into())).result().await
+    }
+    pub async fn resume(&self, events: Vec<Event>) -> Result<AgentReply<D>, Error> {
+        self.launch(Start::Resume(events)).result().await
+    }
+    pub async fn approve(
+        &self,
+        pending: PendingApproval,
+        allow: bool,
+    ) -> Result<AgentReply<D>, Error> {
+        self.launch(Start::Approve(pending, allow)).result().await
+    }
+    pub async fn recover(&self) -> Result<AgentReply<D>, Error> {
+        self.launch(Start::Recover).result().await
+    }
+}
+pub struct AgentReply<O = String, D = O> {
+    pub body: String,
+    pub content: O,
+    pub usage: Usage,
+    pub conversation: Conversation<D>,
+    pub tool_errors: Vec<Error>,
+}
+impl<O, D: Output> AgentReply<O, D> {
+    pub async fn ask(&self, text: impl Into<String>) -> Result<AgentReply<D>, Error> {
+        self.conversation.ask(text).await
+    }
+    pub fn run(&self, text: impl Into<String>) -> AgentRun<D> {
+        self.conversation.run(text)
+    }
+    pub async fn history(&self) -> Result<Vec<Event>, Error> {
+        self.conversation.history().await
+    }
+    pub async fn ask_as<T: Output>(
+        &self,
+        text: impl Into<String>,
+    ) -> Result<AgentReply<T, D>, Error> {
+        self.conversation.ask_as(text).await
+    }
+}
+pub(crate) fn response_schema<O: Output>() -> Option<Value> {
+    (TypeId::of::<O>() != TypeId::of::<String>()).then(schema::<O>)
+}
+pub(crate) fn decode<O: Output>(body: &str) -> Result<O, Error> {
+    if TypeId::of::<O>() == TypeId::of::<String>() {
+        return Ok(serde_json::from_value(Value::String(body.into()))?);
+    }
+    Ok(serde_json::from_str(body)?)
+}
+
+type RunResult<O, D> = Result<AgentReply<O, D>, Error>;
+type Join<O, D> = tokio::task::JoinHandle<RunResult<O, D>>;
+/// Subscribe before starting. Dropping this handle signals cancellation unless detached.
+#[must_use]
+pub struct AgentRun<O = String, D = O> {
+    pub conversation: Conversation<D>,
+    token: CancellationToken,
+    future: Option<BoxFuture<'static, RunResult<O, D>>>,
+    handle: Option<Join<O, D>>,
+    detached: bool,
+}
+impl<O: Output, D: Output> AgentRun<O, D> {
+    pub async fn subscribe(
+        &self,
+        capacity: usize,
+        policy: OverflowPolicy,
+    ) -> Result<Subscription, Error> {
+        self.conversation.subscribe(capacity, policy).await
+    }
+    pub fn start(&mut self) {
+        if let Some(future) = self.future.take() {
+            self.handle = Some(tokio::spawn(future));
+        }
+    }
+    pub async fn result(mut self) -> RunResult<O, D> {
+        self.start();
+        self.handle
+            .take()
+            .unwrap()
+            .await
+            .map_err(|e| Error::Task(e.to_string()))?
+    }
+    pub async fn cancel(mut self) -> Result<(), Error> {
+        self.token.cancel();
+        if let Some(handle) = self.handle.take() {
+            match handle.await.map_err(|e| Error::Task(e.to_string()))? {
+                Ok(_) | Err(Error::Cancelled) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+    pub fn detach(mut self) -> Join<O, D> {
+        self.start();
+        self.detached = true;
+        self.handle.take().unwrap()
+    }
+}
+impl<O, D> Drop for AgentRun<O, D> {
+    fn drop(&mut self) {
+        if !self.detached {
+            self.token.cancel();
+        }
+    }
+}

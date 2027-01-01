@@ -1,0 +1,9 @@
+[package]
+name = "ag2-middleware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ag2-core.workspace = true
+tower.workspace = true
