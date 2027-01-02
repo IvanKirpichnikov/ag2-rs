@@ -60,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `fs`, `redis` | Хранение истории и знаний, рассылка событий через Redis Pub/Sub |
 | `sqlite` | [Хранилище знаний SQLite](docs/ru/guide.md#хранилище-знаний-sqlite) |
 | `knowledge`, `tools` | [Память между диалогами](docs/ru/guide.md#память-между-диалогами), журналы событий JSONL, наборы инструментов и доступ к хранилищу знаний |
+| `duckduckgo`, `tavily`, `perplexity` | [Поисковые инструменты](docs/ru/guide.md#поисковые-инструменты) для ссылок, отрывков и ответов с цитатами |
 | `middleware` | Готовые слои Tower |
 
 [Руководство по тестированию](docs/ru/guide.md#проверка) описывает сравнение с Python, проверки Redis и сборку с ограничением нагрузки.
