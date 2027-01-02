@@ -6,11 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+skills = ["dep:cap-std","dep:cap-fs-ext","dep:serde-saphyr","dep:tokio","dep:thiserror","dep:serde_json"]
 duckduckgo = ["dep:ag2-duckduckgo","dep:ag2-search"]
 tavily = ["dep:ag2-tavily","dep:ag2-search"]
 perplexity = ["dep:ag2-perplexity","dep:ag2-search"]
 
 [dependencies]
+cap-std = { version = "3", optional = true }
+cap-fs-ext = { version = "3", optional = true }
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"], optional = true }
+tokio = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 ag2-search = { workspace = true, optional = true }
 ag2-duckduckgo = { path = "../search/ag2-duckduckgo", version = "=0.1.0", optional = true }
 ag2-tavily = { path = "../search/ag2-tavily", version = "=0.1.0", optional = true }

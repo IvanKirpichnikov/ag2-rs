@@ -1,6 +1,13 @@
 //! Reusable tool sets and scoped access to a knowledge store.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "skills")]
+mod local_fs;
+#[cfg(feature = "skills")]
+pub mod skills;
+#[cfg(feature = "skills")]
+pub use skills::SkillsToolkit;
+
 #[cfg(feature = "duckduckgo")]
 pub use ag2_duckduckgo::{self as duckduckgo, DuckDuckSearchTool};
 #[cfg(feature = "perplexity")]

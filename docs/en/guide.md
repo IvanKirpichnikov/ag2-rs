@@ -317,6 +317,29 @@ AG2 1.4.5 stores text in `MultipartModelMessage` and bytes in `files`. The `mess
 
 Run [the example](../../crates/ag2/examples/media.rs) with `cargo run -p ag2 --example media`. It checks the same reply in buffered and streaming modes, reads the archive and sends the next turn without API credentials.
 
+## Local skills
+
+Enable `skills` to read [Agent Skills](https://agentskills.io/specification) from application-selected directories. Each skill occupies a directory such as `report/SKILL.md`. Start the file with a YAML header between `---` lines containing `name` and a brief `description`, followed by Markdown instructions.
+
+```rust
+use ag2::{Agent, Provider, tools::{SkillsToolkit, skills::{LocalRuntime, SkillError}}};
+
+async fn editor<P: Provider>(model: P) -> Result<Agent<String, P>, SkillError> {
+    let skills = SkillsToolkit::from_runtimes([
+        LocalRuntime::new("shared/skills"),
+        LocalRuntime::new(".agents/skills"),
+    ]).await?;
+    let allowed = skills.select(&["report"])?;
+    Ok(Agent::new("editor", model).plugin(allowed.plugin()))
+}
+```
+
+For a single directory use `SkillsToolkit::discover(path).await?`. Use `search` for case-insensitive name and description matching. `select` restricts both advertised names and runtime lookup. The last `LocalRuntime` wins name conflicts. Inside each runtime the main directory takes precedence over `extra_path`. Missing directories yield an empty list. By default the loader skips malformed entries and uses the directory name for an omitted name. `.strict()` requires a matching name and fails on invalid metadata.
+
+Use `.tools(skills)` to expose `list_skills`. The plugin embeds the same catalog in the system prompt. The model sees names, descriptions and `SKILL.md` paths. An empty plugin contributes nothing. `load_skill` retrieves instructions and `read_skill_resource` is available only for catalogued resources. Repeat discovery after a metadata change. Instructions and resources are read from disk on each call.
+
+Choose trusted directories free of secrets. Discovery skips hidden files, `scripts/`, symlinks and, on Unix, files with multiple hard links. Each component opens [relative to its parent directory](https://docs.rs/cap-fs-ext/latest/cap_fs_ext/trait.DirExt.html). Headers have a 64 KiB limit and instructions a 1 MiB limit. Discovery lists up to 50 resources at a depth of up to 32 directories. Reads return up to 100,000 characters. The [example](../../crates/ag2/examples/skills.rs) and [Python comparison](../../tests/compatibility/compare_skills.py) use temporary directories.
+
 ## Search tools
 
 Enable the feature for the service you need. Each package provides an ordinary `Tool` with a single `query` argument. For example, with `tavily` the application can offer a news search and limit it to three links.

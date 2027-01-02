@@ -29,6 +29,8 @@ for feature in duckduckgo tavily perplexity; do
         fi
     done
 done
+echo 'Checking ag2 with skills'
+check_ag2 --features skills
 echo 'Checking ag2 with sqlite'
 check_ag2 --features sqlite
 echo 'Checking ag2 with full'

@@ -61,6 +61,7 @@ The default package exposes the core, Froodi, Tower and the tool macro. Enable i
 | `sqlite` | [SQLite knowledge storage](docs/en/guide.md#sqlite-knowledge-storage) |
 | `knowledge`, `tools` | [Cross-conversation memory](docs/en/guide.md#memory-across-conversations), segmented JSONL event logs, tool sets and scoped knowledge access |
 | `duckduckgo`, `tavily`, `perplexity` | [Search tools](docs/en/guide.md#search-tools) for links, snippets and cited answers |
+| `skills` | [Local skills](docs/en/guide.md#local-skills) with on-demand instructions and resources |
 | `middleware` | Ready-made Tower layers |
 
 See [the test guide](docs/en/guide.md#verification) for Python compatibility checks, Redis tests and low-resource builds.
