@@ -10,6 +10,8 @@ use futures::{
 pub use reqwest::Client;
 #[cfg(feature = "chat")]
 pub mod chat;
+#[cfg(feature = "decisions")]
+pub mod decisions;
 #[cfg(feature = "files")]
 pub mod files;
 #[cfg(feature = "google")]

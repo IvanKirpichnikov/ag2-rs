@@ -321,7 +321,7 @@ Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::
 
 | Package | Configuration | Environment |
 | --- | --- | --- |
-| `ag2-openai` | `OpenAIResponsesConfig`, `OpenAICompletionsConfig` | `OPENAI_API_KEY` |
+| `ag2-openai` | `OpenAIResponsesConfig`, `OpenAICompletionsConfig`, [`OpenAIDecisionsConfig`](#openai-decisions) | `OPENAI_API_KEY` |
 | `ag2-anthropic` | `AnthropicConfig` | `ANTHROPIC_API_KEY` |
 | `ag2-gemini` | `GeminiConfig` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
 | `ag2-ollama` | `OllamaConfig` | Local use needs no key. `OLLAMA_API_KEY` is optional |
@@ -342,6 +342,26 @@ Vertex AI accepts `.project(...)`, `.location("global")` and `.access_token(...)
 Bedrock requires a region via `.region(...)`, `AWS_REGION` or `AWS_DEFAULT_REGION`. For [SigV4 signing](https://docs.rs/aws-sigv4/latest/aws_sigv4/http_request/) pass an AWS SDK provider via `.credentials_provider(...)`. Otherwise the client checks for a Bedrock API key, then `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN`. Use the SDK provider to resolve AWS profiles or roles. With `.streaming(true)` the client reads binary [ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html) frames. It accepts inline images, documents and videos.
 
 Use `DynProvider::new` to select a provider at runtime. A custom client implements `Provider` and sends text chunks through `DeltaSink`.
+
+## OpenAI Decisions
+
+With the `openai` feature, the output type determines the questions sent to `POST /v1/decisions`. This example checks whether a customer is asking for a refund.
+
+```rust
+use ag2::{Agent, config::OpenAIDecisionsConfig};
+
+let model = OpenAIDecisionsConfig::default().boolean_threshold(0.7);
+let desk = Agent::new("desk", model).prompt("Is this a refund request?");
+let reply = desk.ask_as::<bool>("Please return my payment").await?;
+let refund = reply.content;
+let details = &reply.metadata["answers"];
+```
+
+A `bool` is true at or above the threshold (0.5 by default). A number bounded by 0 and 1 returns the probability itself. A string enum defines a choice. For a scale, use consecutive integer values starting at zero and give each level a `const` and `title` in JSON Schema `oneOf`. Scores round to the nearest level with ties going to the even level.
+
+For multiple questions, use a flat struct with up to 400 required fields. Use `///` comments to ask each field's question and describe enum variants. The [example](../../crates/providers/ag2-openai/examples/openai_decisions.rs) covers all four forms. Read the answer details or a map keyed by field name from `metadata["answers"]` and token counts from `usage_report.total`.
+
+`question_instructions` extends the shared prompt. Use `question_parts` to add hosted images to a question. Message inputs accept text, JSON as text and inline images. Tools and streaming are unavailable. Unsupported schemas fail before sending the request. An unknown label or a model refusal returns an error. The [AG2 comparison](../../tests/compatibility/compare_openai_decisions.py) runs locally without a key.
 
 ## Streaming
 
@@ -635,6 +655,7 @@ target/compat-env/bin/python tests/compatibility/compare_assembly.py
 target/compat-env/bin/python tests/compatibility/compare_compact.py
 target/compat-env/bin/python tests/compatibility/compare_sqlite.py
 target/compat-env/bin/python tests/compatibility/compare_memory.py
+target/compat-env/bin/python tests/compatibility/compare_openai_decisions.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

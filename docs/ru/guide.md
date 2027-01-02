@@ -321,7 +321,7 @@ AG2 1.4.5 хранит текст в `MultipartModelMessage` и байты в `f
 
 | Пакет | Конфигурация | Переменные окружения |
 | --- | --- | --- |
-| `ag2-openai` | `OpenAIResponsesConfig`, `OpenAICompletionsConfig` | `OPENAI_API_KEY` |
+| `ag2-openai` | `OpenAIResponsesConfig`, `OpenAICompletionsConfig`, [`OpenAIDecisionsConfig`](#openai-decisions) | `OPENAI_API_KEY` |
 | `ag2-anthropic` | `AnthropicConfig` | `ANTHROPIC_API_KEY` |
 | `ag2-gemini` | `GeminiConfig` | `GEMINI_API_KEY` или `GOOGLE_API_KEY` |
 | `ag2-ollama` | `OllamaConfig` | Для локального сервера ключ необязателен. Можно задать `OLLAMA_API_KEY` |
@@ -342,6 +342,26 @@ Vertex AI поддерживает `.project(...)`, `.location("global")` и `.a
 Bedrock требует регион через `.region(...)`, `AWS_REGION` или `AWS_DEFAULT_REGION`. Для [подписи SigV4](https://docs.rs/aws-sigv4/latest/aws_sigv4/http_request/) можно передать `.credentials_provider(...)` из AWS SDK. Без него клиент ищет ключ Bedrock, затем переменные `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` и необязательную `AWS_SESSION_TOKEN`. Используйте провайдер SDK, если нужны профили AWS или роли. При `.streaming(true)` клиент читает бинарный [ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html). Поддерживаются изображения, документы и видео в виде байтов.
 
 Для выбора провайдера во время выполнения используйте `DynProvider::new`. Свой клиент реализует `Provider` и отправляет фрагменты текста через `DeltaSink`.
+
+## OpenAI Decisions
+
+С feature `openai` тип результата задаёт вопросы для `POST /v1/decisions`. Например, агент проверяет, просит ли клиент вернуть платёж.
+
+```rust
+use ag2::{Agent, config::OpenAIDecisionsConfig};
+
+let model = OpenAIDecisionsConfig::default().boolean_threshold(0.7);
+let desk = Agent::new("desk", model).prompt("Is this a refund request?");
+let reply = desk.ask_as::<bool>("Please return my payment").await?;
+let refund = reply.content;
+let details = &reply.metadata["answers"];
+```
+
+Для `bool` ответ положительный, если вероятность не ниже порога (по умолчанию 0.5). Число с границами 0 и 1 возвращает саму вероятность. Строковый enum задаёт варианты ответа. Для шкалы опишите в JSON Schema последовательные целые значения от нуля и названия уровней в `oneOf` с `const` и `title`. Оценка округляется до ближайшего уровня, на середине выбирается чётный.
+
+Для нескольких вопросов используйте плоскую структуру с обязательными полями (до 400). Комментарии `///` у полей задают вопросы, у вариантов enum — пояснения. В [примере](../../crates/providers/ag2-openai/examples/openai_decisions.rs) показаны все четыре формы. В `metadata["answers"]` сохраняются детали одного ответа или карта по именам полей. Статистика доступна в `usage_report.total`.
+
+`question_instructions` дополняет общий промпт, а `question_parts` позволяет добавить к вопросу изображения по URL. В самом сообщении поддерживаются текст, JSON как текст и встроенные изображения. Инструменты и потоковый режим недоступны. Неподдерживаемая схема отклоняется до отправки, неизвестная метка и отказ модели возвращают ошибку. [Проверка с AG2](../../tests/compatibility/compare_openai_decisions.py) работает локально без ключа.
 
 ## Поток событий
 
@@ -636,6 +656,7 @@ target/compat-env/bin/python tests/compatibility/compare_assembly.py
 target/compat-env/bin/python tests/compatibility/compare_compact.py
 target/compat-env/bin/python tests/compatibility/compare_sqlite.py
 target/compat-env/bin/python tests/compatibility/compare_memory.py
+target/compat-env/bin/python tests/compatibility/compare_openai_decisions.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

@@ -8,6 +8,7 @@ license.workspace = true
 
 [features]
 chat = []
+decisions = []
 responses = ["chat"]
 files = ["dep:async-trait", "dep:mime_guess", "dep:time", "reqwest/multipart", "reqwest/query"]
 google = []

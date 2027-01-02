@@ -1,7 +1,9 @@
-//! OpenAI Chat Completions and Responses providers.
-//! Both use `OPENAI_API_KEY` unless overridden with `api_key`. A custom
+//! OpenAI Chat Completions, Responses and Decisions providers.
+//! All three use `OPENAI_API_KEY` unless overridden with `api_key`. A custom
 //! `base_url` should include the API version (e.g. `http://localhost:8000/v1`).
 #![forbid(unsafe_code)]
+mod decisions;
+pub use decisions::OpenAIDecisionsConfig;
 
 use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Provider};
 use ag2_http::{chat, provider_config, responses};

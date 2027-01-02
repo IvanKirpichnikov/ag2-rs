@@ -199,6 +199,7 @@ fn only_public_model_identifiers_are_exported_for_every_http_provider() {
     }
     check!(OpenAICompletionsConfig, "openai-completions");
     check!(OpenAIResponsesConfig, "openai-responses");
+    check!(OpenAIDecisionsConfig, "openai-decisions");
     check!(AnthropicConfig, "anthropic");
     check!(BedrockConfig, "bedrock");
     check!(DashScopeConfig, "dashscope");

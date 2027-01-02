@@ -1,3 +1,4 @@
-ag2[ag-ui,mcp]==1.4.5
+ag2[ag-ui,mcp,openai]==1.4.5
 ag-ui-protocol==1.0.1
 mcp==2.4.1
+openai==3.67.0

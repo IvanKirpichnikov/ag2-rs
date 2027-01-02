@@ -8,10 +8,12 @@ license.workspace = true
 
 [dependencies]
 ag2-core.workspace = true
-ag2-http = { path = "../ag2-http", version = "=0.1.0", features = ["responses", "files"] }
+ag2-http = { path = "../ag2-http", version = "=0.1.0", features = ["responses", "files", "decisions"] }
 async-trait.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+schemars.workspace = true
+serde.workspace = true
 ag2-http = { path = "../ag2-http", version = "=0.1.0", features = ["test-support"] }
 tokio.workspace = true

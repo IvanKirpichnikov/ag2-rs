@@ -280,18 +280,7 @@ pub async fn complete(
         return Err(config.error("invalid or failed response"));
     }
     metadata(&mut out, &final_response, &final_response["status"]);
-    let usage = &final_response["usage"];
-    let input = &usage["input_tokens_details"];
-    out.set_usage(ag2_core::UsageDetails {
-        prompt_tokens: usage["input_tokens"].as_u64(),
-        completion_tokens: usage["output_tokens"].as_u64(),
-        total_tokens: usage["total_tokens"].as_u64(),
-        cache_read_input_tokens: input["cached_tokens"].as_u64(),
-        cache_creation_input_tokens: input["cache_write_tokens"].as_u64(),
-        cache_creation_extended_input_tokens: input["cache_write_tokens_details"]["ttl_12h_tokens"]
-            .as_u64(),
-        thinking_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
-    });
+    out.set_usage(usage(&final_response["usage"]));
     if let Some(output) = final_response["output"].as_array() {
         for (index, item) in output.iter().enumerate() {
             if item["type"] == "function_call" {
@@ -311,4 +300,19 @@ pub async fn complete(
         .map(Function::finish)
         .collect::<Result<_, _>>()?;
     Ok(out)
+}
+
+/// Usage fields shared by the Responses and Decisions endpoints.
+pub fn usage(usage: &Value) -> ag2_core::UsageDetails {
+    let input = &usage["input_tokens_details"];
+    ag2_core::UsageDetails {
+        prompt_tokens: usage["input_tokens"].as_u64(),
+        completion_tokens: usage["output_tokens"].as_u64(),
+        total_tokens: usage["total_tokens"].as_u64(),
+        cache_read_input_tokens: input["cached_tokens"].as_u64(),
+        cache_creation_input_tokens: input["cache_write_tokens"].as_u64(),
+        cache_creation_extended_input_tokens: input["cache_write_tokens_details"]["ttl_12h_tokens"]
+            .as_u64(),
+        thinking_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
+    }
 }
