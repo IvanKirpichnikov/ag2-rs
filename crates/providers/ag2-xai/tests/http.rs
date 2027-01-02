@@ -85,3 +85,24 @@ async fn reasoning_is_added_only_when_reported_outside_completion() {
         assert_eq!(result.counters().cache_read_input_tokens, Some(1));
     }
 }
+#[tokio::test]
+async fn responses_with_file_inputs_reject_conflicting_item_kinds() {
+    use ag2_core::{Error, Input};
+    let wire = [
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"weather","arguments":"{}"}}),
+        json!({"type":"response.completed","response":{"output":[{"type":"message","content":[]}]}}),
+    ].iter().map(|event|format!("data: {event}\n\n")).collect::<String>();
+    let server = Server::stream(&wire, "").await;
+    let mut request = history();
+    request.messages[1].parts = vec![Input::file_id("file-a", None)];
+    let result = XAIConfig::new("mock")
+        .http_client(Server::client())
+        .api_key("local")
+        .base_url(&server.url)
+        .streaming(true)
+        .complete(request, DeltaSink::default())
+        .await;
+    let request = server.finish().await;
+    assert!(request.headers.starts_with("POST /responses "));
+    assert!(matches!(result, Err(Error::Provider(_))));
+}

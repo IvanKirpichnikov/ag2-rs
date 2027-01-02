@@ -1,8 +1,9 @@
 //! Shared Responses wire format and streaming reconciler for OpenAI and xAI.
-use crate::{Events, Framing, Settings, chat, tool_call};
+use crate::{Events, Framing, Settings, chat};
 use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Role};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+
+mod item;
 mod output;
 
 pub fn content(
@@ -171,31 +172,6 @@ async fn send(
     config.send(builder, Framing::Sse).await
 }
 
-#[derive(Default)]
-struct Function {
-    id: String,
-    name: String,
-    arguments: String,
-}
-
-impl Function {
-    fn update(&mut self, id: &Value, function: &Value) {
-        if let Some(value) = id.as_str() {
-            self.id = value.to_owned();
-        }
-        if let Some(value) = function["name"].as_str() {
-            self.name = value.to_owned();
-        }
-        if let Some(value) = function["arguments"].as_str() {
-            self.arguments = value.to_owned();
-        }
-    }
-
-    fn finish(self) -> Result<ag2_core::ToolCall, Error> {
-        tool_call(&self.id, &self.name, Value::String(self.arguments))
-    }
-}
-
 fn metadata(out: &mut ModelResponse, response: &Value, finish: &Value) {
     for (key, value) in [
         ("model", &response["model"]),
@@ -220,55 +196,23 @@ pub async fn complete(
     out.metadata["provider"] = json!(provider);
     out.metadata["model"] = json!(config.model);
     let mut output = output::Output::default();
-    let mut items = BTreeMap::<u64, Value>::new();
-    let mut calls = BTreeMap::<u64, Function>::new();
-    let final_response = loop {
-        let event = events
+    let (final_response, incomplete) = loop {
+        let mut event = events
             .next()
             .await?
             .ok_or_else(|| config.error("missing terminal response"))?;
         if !config.streaming {
-            break event;
+            break (event, false);
         }
-        let index = event["output_index"].as_u64().unwrap_or_default();
-        match event["type"].as_str().unwrap_or_default() {
-            "response.output_text.delta" | "response.refusal.delta" => {
-                output.delta(index, &event, &sink).await?;
-            }
-            "response.image_generation_call.partial_image" => output.preview(index),
-            "response.output_item.added" | "response.output_item.done" => {
-                let item = &event["item"];
-                if item["type"] == "image_generation_call" {
-                    if event["type"] == "response.output_item.done" {
-                        output.image_done(index, item, config, &sink).await?;
-                    } else {
-                        output.preview(index);
-                    }
-                }
-                if item["type"] == "function_call" {
-                    calls
-                        .entry(index)
-                        .or_default()
-                        .update(&item["call_id"], item);
-                }
-                items.insert(index, item.clone());
-            }
-            "response.function_call_arguments.delta" => {
-                if let Some(text) = event["delta"].as_str() {
-                    calls.entry(index).or_default().arguments.push_str(text);
-                }
-            }
-            "response.function_call_arguments.done" => {
-                calls
-                    .entry(index)
-                    .or_default()
-                    .update(&event["call_id"], &event);
-            }
-            "response.failed" | "response.cancelled" => {
+        match event["type"].as_str() {
+            Some("response.failed" | "response.cancelled") => {
                 return Err(config.error("response failed or cancelled"));
             }
-            "response.completed" | "response.incomplete" => break event["response"].clone(),
-            _ => {}
+            Some("response.completed" | "response.incomplete") => {
+                let incomplete = event["type"] == "response.incomplete";
+                break (event["response"].take(), incomplete);
+            }
+            _ => output.receive(&event, config, &sink).await?,
         }
     };
     if !final_response.is_object()
@@ -281,24 +225,10 @@ pub async fn complete(
     }
     metadata(&mut out, &final_response, &final_response["status"]);
     out.set_usage(usage(&final_response["usage"]));
-    if let Some(output) = final_response["output"].as_array() {
-        for (index, item) in output.iter().enumerate() {
-            if item["type"] == "function_call" {
-                calls
-                    .entry(index as u64)
-                    .or_default()
-                    .update(&item["call_id"], item);
-            }
-            items.insert(index as u64, item.clone());
-        }
-    } else if !config.streaming {
-        return Err(config.error("missing response output"));
-    }
-    output.finish(items, config, &sink, &mut out).await?;
-    out.tool_calls = calls
-        .into_values()
-        .map(Function::finish)
-        .collect::<Result<_, _>>()?;
+    let incomplete = incomplete || final_response["status"] == "incomplete";
+    output
+        .finish(&final_response, incomplete, config, &sink, &mut out)
+        .await?;
     Ok(out)
 }
 

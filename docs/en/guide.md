@@ -311,6 +311,8 @@ Read `Event::TextDelta` and `Event::PartDelta` from an `AgentRun` subscription w
 | Mistral | A generated image URL without a download. Calls already executed on the server stay out of local tool dispatch |
 | Anthropic and Bedrock | Text block boundaries |
 
+For OpenAI and xAI Responses, text following an image preview waits for the finished image. Conflicting types, IDs or arguments at the same index cause an error before any tools run. Subscribers can still have earlier text deltas. Use the completed response to make decisions.
+
 AG2 1.4.5 stores text in `MultipartModelMessage` and bytes in `files`. The `message.metadata.ag2_rs_parts` field preserves interleaving and URLs across Python round trips. Without it, the reader returns text in source order followed by the files. Signed URLs may expire. Protect them like other private conversation data. Malformed Base64, missing files and interrupted streams produce errors. Envelope validation does not inspect the actual media format.
 
 Run [the example](../../crates/ag2/examples/media.rs) with `cargo run -p ag2 --example media`. It checks the same reply in buffered and streaming modes, reads the archive and sends the next turn without API credentials.
