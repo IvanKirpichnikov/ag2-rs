@@ -673,26 +673,9 @@ To compare with Python AG2 1.4.5, install the [pinned dependencies](../../tests/
 python3.13 -m venv target/compat-env
 target/compat-env/bin/python -m pip install -r tests/compatibility/requirements.txt
 export CARGO_BUILD_JOBS=1
-target/compat-env/bin/python tests/compatibility/compare.py
-target/compat-env/bin/python tests/compatibility/compare_events.py
-target/compat-env/bin/python tests/compatibility/compare_replay.py
-target/compat-env/bin/python tests/compatibility/compare_media.py
-target/compat-env/bin/python tests/compatibility/compare_usage.py
-target/compat-env/bin/python tests/compatibility/compare_responses.py
-target/compat-env/bin/python tests/compatibility/compare_context.py
-target/compat-env/bin/python tests/compatibility/compare_plugins.py
-target/compat-env/bin/python tests/compatibility/compare_spec.py
-target/compat-env/bin/python tests/compatibility/compare_human.py
-target/compat-env/bin/python tests/compatibility/compare_tasks.py
-target/compat-env/bin/python tests/compatibility/compare_background.py
-target/compat-env/bin/python tests/compatibility/compare_assembly.py
-target/compat-env/bin/python tests/compatibility/compare_compact.py
-target/compat-env/bin/python tests/compatibility/compare_sqlite.py
-target/compat-env/bin/python tests/compatibility/compare_memory.py
-target/compat-env/bin/python tests/compatibility/compare_openai_decisions.py
-target/compat-env/bin/python tests/compatibility/compare_gemini_decisions.py
-target/compat-env/bin/python tests/compatibility/compare_mcp.py
-target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
+target/compat-env/bin/python tests/compatibility/run.py
 ```
+
+The [runner](../../tests/compatibility/run.py) discovers `compare.py` and every `compare_*.py` in its directory. Each runs in a separate process. Use `--list` to see the scripts without running them. For a single check, run that script directly with Python.
 
 The [baseline check](../../tests/compatibility/compare.py) covers events, tool calls and recovery from Python history. [Event checks](../../tests/compatibility/compare_events.py) cover cancellation, model failures, tool errors and delegation. [MCP](../../tests/compatibility/compare_mcp.py) exercises stdio in both directions. [AG-UI](../../tests/compatibility/compare_ag_ui.py) checks capabilities and event ordering with and without streaming. See [port status](status.md) for coverage limits.

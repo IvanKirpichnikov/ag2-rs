@@ -674,26 +674,9 @@ AG2_TEST_REDIS_URL=redis://127.0.0.1:6379/15 RUST_TEST_THREADS=1 cargo test -j 1
 python3.13 -m venv target/compat-env
 target/compat-env/bin/python -m pip install -r tests/compatibility/requirements.txt
 export CARGO_BUILD_JOBS=1
-target/compat-env/bin/python tests/compatibility/compare.py
-target/compat-env/bin/python tests/compatibility/compare_events.py
-target/compat-env/bin/python tests/compatibility/compare_replay.py
-target/compat-env/bin/python tests/compatibility/compare_media.py
-target/compat-env/bin/python tests/compatibility/compare_usage.py
-target/compat-env/bin/python tests/compatibility/compare_responses.py
-target/compat-env/bin/python tests/compatibility/compare_context.py
-target/compat-env/bin/python tests/compatibility/compare_plugins.py
-target/compat-env/bin/python tests/compatibility/compare_spec.py
-target/compat-env/bin/python tests/compatibility/compare_human.py
-target/compat-env/bin/python tests/compatibility/compare_tasks.py
-target/compat-env/bin/python tests/compatibility/compare_background.py
-target/compat-env/bin/python tests/compatibility/compare_assembly.py
-target/compat-env/bin/python tests/compatibility/compare_compact.py
-target/compat-env/bin/python tests/compatibility/compare_sqlite.py
-target/compat-env/bin/python tests/compatibility/compare_memory.py
-target/compat-env/bin/python tests/compatibility/compare_openai_decisions.py
-target/compat-env/bin/python tests/compatibility/compare_gemini_decisions.py
-target/compat-env/bin/python tests/compatibility/compare_mcp.py
-target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
+target/compat-env/bin/python tests/compatibility/run.py
 ```
+
+[Общий запуск](../../tests/compatibility/run.py) находит `compare.py` и все `compare_*.py` в этом каталоге. Каждый сценарий выполняется в отдельном процессе. Добавьте `--list`, чтобы посмотреть список без запуска. Для одной проверки передайте Python путь к файлу сценария.
 
 [Основная проверка](../../tests/compatibility/compare.py) сопоставляет события, вызовы инструментов и продолжение из истории Python. [Проверка событий](../../tests/compatibility/compare_events.py) охватывает отмену, сбой модели, ошибки инструментов и делегирование. [MCP](../../tests/compatibility/compare_mcp.py) проверяет обмен по stdio в обоих направлениях. [AG-UI](../../tests/compatibility/compare_ag_ui.py) сравнивает возможности и порядок событий с потоковой выдачей и без неё. Границы проверки указаны в [статусе переноса](status.md).
