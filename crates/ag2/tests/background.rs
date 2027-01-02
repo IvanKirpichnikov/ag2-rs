@@ -397,3 +397,225 @@ async fn reopening_an_archive_replays_events_without_restarting_a_worker() {
         1
     );
 }
+#[derive(Default)]
+struct FaultyJournal {
+    history: MemoryHistory,
+    fault: AtomicUsize,
+    terminals: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl History for FaultyJournal {
+    async fn load(&self, id: &str) -> Result<Vec<Event>, Error> {
+        self.history.load(id).await
+    }
+    async fn replace(&self, id: &str, events: &[Event]) -> Result<(), Error> {
+        self.history.replace(id, events).await
+    }
+    async fn append(&self, id: &str, events: &[Event]) -> Result<(), Error> {
+        let terminal = events.iter().any(|e| {
+            let Event::Observation(o) = e else {
+                return false;
+            };
+            let Observation::Child(d) = o.as_ref() else {
+                return false;
+            };
+            matches!(d.source_event(), Ok(Event::Observation(inner))
+                if matches!(inner.as_ref(), Observation::TaskCompleted(_)))
+        });
+        if terminal {
+            let mode = self.fault.load(Ordering::SeqCst);
+            if mode == 1 {
+                return Err(Error::Storage("temporarily unavailable".into()));
+            }
+            self.terminals.fetch_add(1, Ordering::SeqCst);
+            self.history.append(id, events).await?;
+            if mode == 2 {
+                return Err(Error::Storage("acknowledgment lost".into()));
+            }
+            return Ok(());
+        }
+        self.history.append(id, events).await
+    }
+}
+
+#[tokio::test]
+async fn terminal_append_can_retry_before_or_after_commit_without_restarting_work() {
+    for mode in [1, 2] {
+        let history = Arc::new(FaultyJournal::default());
+        let (agent, gate, child) = gated(vec![submit(), "ok".into(), "more".into(), "last".into()]);
+        let chat = agent
+            .history(history.clone())
+            .conversation_with_id("durable")
+            .unwrap();
+        chat.ask("go").await.unwrap();
+        let task = wait_ready(&chat).await;
+        history.fault.store(mode, Ordering::SeqCst);
+        gate.notify_one();
+        let waited = chat.wait_background(&task.task_id).await;
+        if mode == 1 {
+            assert!(matches!(waited, Err(Error::Storage(_))), "{waited:?}");
+        } else {
+            assert_eq!(waited.unwrap().state, TaskState::Completed);
+        }
+        history.fault.store(0, Ordering::SeqCst);
+        let (one, two) = tokio::join!(
+            chat.wait_background(&task.task_id),
+            chat.wait_background(&task.task_id)
+        );
+        let end = one.unwrap();
+        assert_eq!(end, two.unwrap());
+        assert_eq!(end.result.as_deref(), Some("answer"));
+        assert!(!end.live);
+        chat.ask("follow up").await.unwrap();
+        chat.ask("again").await.unwrap();
+        assert_eq!(chat.history().await.unwrap().iter().filter(|e|matches!(e,Event::ModelRequest(v) if v["ag2_rs_background"]==json!([task.task_id]))).count(),1);
+        assert_eq!(child.requests().len(), 2);
+        assert_eq!(history.terminals.load(Ordering::SeqCst), 1);
+        let reopened = Agent::new("desk", TestConfig::default())
+            .history(history)
+            .conversation_with_id("durable")
+            .unwrap();
+        assert_eq!(reopened.wait_background(&task.task_id).await.unwrap(), end);
+    }
+}
+
+#[tokio::test]
+async fn same_conversation_id_on_a_different_history_cannot_cancel_a_worker() {
+    let (parent, gate, _) = gated(vec![submit(), "ok".into()]);
+    let chat = parent.conversation_with_id("same").unwrap();
+    let isolated = parent
+        .clone()
+        .history(Arc::new(MemoryHistory::default()))
+        .conversation_with_id("same")
+        .unwrap();
+    let mut observer = isolated
+        .subscribe(64, OverflowPolicy::DropNewest)
+        .await
+        .unwrap();
+    chat.ask("go").await.unwrap();
+    let worker = wait_ready(&chat).await;
+    assert!(
+        timeout(Duration::ZERO, observer.recv()).await.is_err(),
+        "isolated bus leaked another history"
+    );
+    assert!(isolated.cancel_background(&worker.task_id).await.is_err());
+    isolated.close().await;
+    gate.notify_one();
+    assert_eq!(
+        chat.wait_background(&worker.task_id).await.unwrap().state,
+        TaskState::Completed
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_bus_stays_connected_when_installing_a_history() -> Result<(), Error> {
+    let bus = Arc::new(MemoryEventBus::default());
+    let mut observer = bus
+        .subscribe("external", 8, OverflowPolicy::DropNewest)
+        .await?;
+    let chat = Agent::new("desk", TestConfig::new(["yes"]))
+        .event_bus(bus)
+        .history(Arc::new(MemoryHistory::default()))
+        .conversation_with_id("external")?;
+    chat.ask("go").await?;
+    assert!(matches!(
+        timeout(Duration::ZERO, observer.recv()).await,
+        Ok(Some(Event::ModelRequest(_)))
+    ));
+    Ok(())
+}
+
+#[tool]
+async fn await_worker(Inject(ready): Inject<Arc<Notify>>) -> String {
+    ready.notified().await;
+    "received".into()
+}
+
+#[tokio::test]
+async fn detached_grandchild_spend_survives_reopen_without_leaking_its_transcript()
+-> Result<(), Error> {
+    for detached_parent in [false, true] {
+        check_nested_spend(detached_parent).await?;
+    }
+    Ok(())
+}
+
+async fn check_nested_spend(detached_parent: bool) -> Result<(), Error> {
+    let ready = Arc::new(Notify::new());
+    let signal = ready.clone();
+    let worker = Agent::new(
+        "worker",
+        TestConfig::new([ModelResponse::text("private note").with_usage(
+            Usage {
+                input_tokens: 5,
+                output_tokens: 2,
+            }
+            .into(),
+        )]),
+    )
+    .plugin(Plugin::new("signal", move |_| {
+        let signal = signal.clone();
+        async move {
+            Ok(Some(
+                PluginSession::new().on_close(move |_| async move { signal.notify_one() }),
+            ))
+        }
+    }));
+    let child = Agent::new(
+        "child",
+        TestConfig::new([
+            ModelResponse::calls(vec![
+                ToolCall::new("background_task_worker", json!({"objective":"collect"})),
+                ToolCall::new("await_worker", json!({})),
+            ]),
+            ModelResponse::text("done"),
+        ]),
+    )
+    .concurrency(Concurrency::Sequential)
+    .tool(worker.as_background_tool("collect"))
+    .tool(await_worker);
+    let history = Arc::new(MemoryHistory::default());
+    let delegate = if detached_parent {
+        child.as_background_tool("read")
+    } else {
+        child.as_tool("read")
+    };
+    let outer = ToolCall::new(&delegate.schema.name, json!({"objective":"read"}));
+    let chat = Agent::new(
+        "root",
+        TestConfig::new([Step::from(outer.clone()), Step::from("ok")]),
+    )
+    .container(Container::new(registry! {provide(App,instance(ready))}))
+    .history(history.clone())
+    .tool(delegate)
+    .conversation_with_id("root")?;
+    let reply = timeout(Duration::from_secs(3), chat.ask("go"))
+        .await
+        .unwrap()?;
+    let parent_id = if detached_parent {
+        let task = chat.background_tasks().await?.pop().unwrap();
+        assert_eq!(
+            chat.wait_background(&task.task_id).await?.state,
+            TaskState::Completed
+        );
+        task.task_id
+    } else {
+        assert_eq!(reply.usage_report.total.total_tokens, Some(7));
+        outer.id
+    };
+    assert!(!serde_json::to_string(&chat.history().await?)?.contains("private note"));
+    let reopened = Agent::new("root", TestConfig::default())
+        .history(history)
+        .conversation_with_id("root")?;
+    let report = reopened.usage_report().await?;
+    assert_eq!(report.total.total_tokens, Some(7));
+    assert_eq!(report.records.len(), 1);
+    let source = &report.records[0];
+    assert_eq!(source.path, [parent_id, source.task_id.clone().unwrap()]);
+    if !detached_parent {
+        assert_eq!(report, reply.usage_report);
+        assert!(reopened.background_tasks().await?.is_empty());
+    }
+    Ok(())
+}

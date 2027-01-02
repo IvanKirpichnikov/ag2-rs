@@ -11,10 +11,12 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
-use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+
+mod workers;
+pub(crate) use workers::Workers;
 
 pub(crate) const PREFIX: &str = "ag2-rs.background.";
 
@@ -34,28 +36,8 @@ pub struct BackgroundTask {
     pub live: bool,
 }
 
-#[derive(Clone)]
-struct Worker {
-    task: Task,
-    done: watch::Receiver<bool>,
-}
-impl Worker {
-    async fn wait(mut self) {
-        let _ = self.done.wait_for(|done| *done).await;
-    }
-}
-#[derive(Default)]
-pub(crate) struct Workers(Mutex<HashMap<String, Worker>>);
-impl Workers {
-    pub async fn stop(&self) {
-        let workers: Vec<_> = self.0.lock().unwrap().values().cloned().collect();
-        for worker in &workers {
-            worker.task.cancel();
-        }
-        for worker in workers {
-            worker.wait().await;
-        }
-    }
+pub(crate) fn journal_key(id: &str) -> String {
+    format!("{PREFIX}{id}")
 }
 
 pub(crate) struct Route {
@@ -79,6 +61,19 @@ impl Route {
     }
 
     fn envelope(&self, event: &Event) -> Result<Event, Error> {
+        // A charge from another background route already has a source and
+        // path. Preserve the charge identity and add exactly this hop.
+        let inner = if let Some(mut record) = event.usage_record()? {
+            record.task_id.get_or_insert_with(|| self.task_id.clone());
+            record.path.insert(0, self.task_id.clone());
+            record.event().into()
+        } else {
+            serde_json::to_value(event)?
+        };
+        Ok(self.wrap(event, inner))
+    }
+
+    fn wrap(&self, event: &Event, inner: Value) -> Event {
         let mut fields = Map::new();
         fields.insert("created_at".into(), json!(crate::event::now()));
         let id = match event {
@@ -89,15 +84,6 @@ impl Route {
         };
         fields.insert("origin_event_id".into(), json!(id));
         fields.insert("direction".into(), json!("up"));
-        let mut inner = serde_json::to_value(event)?;
-        if let Event::Usage(_) = event {
-            let mut record = event
-                .usage_record()?
-                .ok_or_else(|| Error::Config("missing usage".into()))?;
-            record.task_id.get_or_insert_with(|| self.task_id.clone());
-            record.path.insert(0, self.task_id.clone());
-            inner = record.event().into();
-        }
         let route = Delegation {
             task_id: self.task_id.clone(),
             path: self.path.clone(),
@@ -111,7 +97,7 @@ impl Route {
             }
             _ => Observation::Child(route),
         };
-        Ok(observation.into())
+        observation.into()
     }
 
     async fn write(&self, envelope: &Event) -> Result<(), Error> {
@@ -119,7 +105,7 @@ impl Route {
             .config
             .history
             .append(
-                &format!("{PREFIX}{}", self.parent.session.id),
+                &journal_key(&self.parent.session.id),
                 std::slice::from_ref(envelope),
             )
             .await
@@ -155,14 +141,7 @@ impl Route {
         // wins the very first poll of the worker.
         self.write(&self.envelope(&lease.started.clone().into())?)
             .await?;
-        let (done, rx) = watch::channel(false);
-        self.parent.session.background.0.lock().unwrap().insert(
-            id.clone(),
-            Worker {
-                task: task.clone(),
-                done: rx,
-            },
-        );
+        let done = self.parent.session.background.register(task.clone());
         tokio::spawn(async move {
             let turn = Turn {
                 conversation: &conversation,
@@ -190,21 +169,18 @@ impl Route {
                     .map(|reply| (Value::String(reply.body.clone()), reply.usage)),
             ) {
                 let event = Event::from(end);
-                if let Ok(envelope) = self.envelope(&event)
-                    && self.write(&envelope).await.is_ok()
-                {
-                    let _ = control
-                        .publish(self.deliver(conversation.id(), event, envelope))
-                        .await;
+                let envelope = self.wrap(&event, event.clone().into());
+                let workers = &self.parent.session.background;
+                if self.write(&envelope).await.is_err() {
+                    // A failed acknowledgment may already be committed. Keep
+                    // the identity to reconcile before any retry.
+                    workers.defer(envelope.clone()).await;
                 }
+                let _ = control
+                    .publish(self.deliver(conversation.id(), event, envelope))
+                    .await;
             }
-            self.parent
-                .session
-                .background
-                .0
-                .lock()
-                .unwrap()
-                .remove(task.id());
+            self.parent.session.background.remove(task.id());
             done.send_replace(true);
         });
         Ok(id)
@@ -239,14 +215,17 @@ fn absent() -> Error {
     Error::Task("unknown background task in this conversation".into())
 }
 
+fn child_record(event: &Event) -> Option<&Delegation> {
+    if let Event::Observation(o) = event
+        && let Observation::Child(route) = o.as_ref()
+    {
+        return Some(route);
+    }
+    None
+}
+
 fn records(events: &[Event]) -> impl Iterator<Item = &Delegation> {
-    events.iter().filter_map(|event| match event {
-        Event::Observation(o) => match o.as_ref() {
-            Observation::Child(route) => Some(route),
-            _ => None,
-        },
-        _ => None,
-    })
+    events.iter().filter_map(child_record)
 }
 
 fn snapshots(events: &[Event]) -> Result<Vec<BackgroundTask>, Error> {
@@ -339,17 +318,14 @@ pub(crate) fn receipts(events: &[Event]) -> impl Iterator<Item = &str> {
 
 impl<D: Send + 'static> Conversation<D> {
     pub(crate) async fn journal(&self) -> Result<Vec<Event>, Error> {
-        self.config
-            .history
-            .load(&format!("{PREFIX}{}", self.id()))
+        self.session
+            .background
+            .read(self.config.history.as_ref(), self.id())
             .await
     }
     pub async fn background_tasks(&self) -> Result<Vec<BackgroundTask>, Error> {
         let mut tasks = snapshots(&self.journal().await?)?;
-        let workers = self.session.background.0.lock().unwrap();
-        for task in &mut tasks {
-            task.live = workers.contains_key(&task.task_id);
-        }
+        self.session.background.mark_live(&mut tasks);
         Ok(tasks)
     }
     pub async fn background(&self, id: &str) -> Result<BackgroundTask, Error> {
@@ -371,10 +347,7 @@ impl<D: Send + 'static> Conversation<D> {
         Ok(events)
     }
     pub async fn wait_background(&self, id: &str) -> Result<BackgroundTask, Error> {
-        let worker = self.session.background.0.lock().unwrap().get(id).cloned();
-        if let Some(worker) = worker {
-            worker.wait().await;
-        }
+        self.session.background.wait(id).await;
         let task = self.background(id).await?;
         if !task.state.is_terminal() {
             return Err(Error::Task("no live worker or recorded outcome".into()));
@@ -382,9 +355,7 @@ impl<D: Send + 'static> Conversation<D> {
         Ok(task)
     }
     pub async fn cancel_background(&self, id: &str) -> Result<BackgroundTask, Error> {
-        if let Some(worker) = self.session.background.0.lock().unwrap().get(id) {
-            worker.task.cancel();
-        }
+        self.session.background.cancel(id);
         self.wait_background(id).await
     }
     pub(crate) async fn background_inbox(&self, events: &[Event]) -> Result<Inbox, Error> {

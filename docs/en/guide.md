@@ -607,8 +607,16 @@ for job in jobs {
   a conversation, `Running` with `live == false` means this process has no
   worker handle. Reading the journal never retries actions. In a server,
   authorize access to the conversation ID before opening it.
+- Installing a different store with `.history(...)` creates independent
+  sessions and a private default event bus. An explicit `.event_bus(...)`
+  stays shared. Keep conversation IDs unique across users on that bus.
+- If the store fails to acknowledge an outcome, retry `wait_background` on
+  the same session. Reading the journal checks the event ID and retries the
+  write if needed. The task runs only once. Keep a conversation handle alive
+  until confirmation. A process crash can lose an unsaved outcome.
 - Workers share ancestor limits, parent task deadlines and the configured
-  `Inheritance` policy. Read late charges with `chat.usage_report()`.
+  `Inheritance` policy. Read late and nested charges with `chat.usage_report()`
+  even after reopening a conversation.
   `chat.close()` cancels active workers and waits for Froodi cleanup.
 
 Run the [two-search example](../../crates/ag2/examples/background.rs) with

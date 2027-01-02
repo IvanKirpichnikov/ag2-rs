@@ -37,6 +37,27 @@ pub(crate) struct UsageTarget {
     pub history: Arc<dyn History>,
 }
 
+/// Foreground charges travel in the transcript. A background route publishes
+/// its own envelope to the parent's journal, including consecutive background
+/// ancestors. Above the first foreground parent, only forward the charge.
+enum Forward {
+    Transcript,
+    ViaWorker,
+    Journal,
+}
+
+impl UsageTarget {
+    async fn publish(&self, event: crate::Event) -> Result<(), Error> {
+        self.history
+            .append(&self.id, std::slice::from_ref(&event))
+            .await?;
+        if let Some(bus) = self.bus.upgrade() {
+            bus.publish(&self.id, event).await?;
+        }
+        Ok(())
+    }
+}
+
 struct Node {
     target: UsageTarget,
     report: Mutex<UsageReport>,
@@ -104,26 +125,30 @@ impl Budget {
         record.conversation_id = Some(source.id.clone());
         record.agent_name = Some(source.agent.clone());
         let mut failure = None;
-        let mut forward = true;
+        let mut forward = Forward::Transcript;
         for node in self.0.iter().rev() {
             let dest = &node.target;
             node.report.lock().unwrap().push(record.clone());
-            // Detached work shares reservations and counters. Its own journal
-            // remains writable even if the parent is now awaiting approval.
-            if forward {
-                forward = !dest.background;
-                let event = record.event();
-                if let Err(e) = dest
-                    .history
-                    .append(&dest.id, std::slice::from_ref(&event))
-                    .await
-                {
-                    failure.get_or_insert(e);
-                } else if let Some(bus) = dest.bus.upgrade()
-                    && let Err(e) = bus.publish(&dest.id, event).await
-                {
-                    failure.get_or_insert(e);
+            let saved = match forward {
+                Forward::Transcript => {
+                    if dest.background {
+                        forward = Forward::ViaWorker;
+                    }
+                    dest.publish(record.event()).await
                 }
+                Forward::ViaWorker => {
+                    if !dest.background {
+                        forward = Forward::Journal;
+                    }
+                    Ok(())
+                }
+                Forward::Journal => {
+                    let key = crate::background::journal_key(&dest.id);
+                    dest.history.append(&key, &[record.event()]).await
+                }
+            };
+            if let Err(e) = saved {
+                failure.get_or_insert(e);
             }
             if let Some(task) = &dest.task {
                 record.task_id.get_or_insert_with(|| task.clone());

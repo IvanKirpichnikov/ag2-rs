@@ -86,6 +86,7 @@ pub(crate) struct Config {
     pub client_tools: BTreeMap<String, ToolSchema>,
     pub history: Arc<dyn History>,
     pub bus: Arc<dyn EventBus>,
+    private_bus: bool,
     pub app: Arc<Scope>,
     pub sessions: Arc<Mutex<HashMap<String, Weak<Session>>>>,
     pub concurrency: Concurrency,
@@ -174,6 +175,7 @@ impl<P: Provider> Agent<String, P> {
             bound: Arc::new(move |req| meter.token_bound(req)),
             history: Arc::new(MemoryHistory::default()),
             bus: Arc::new(MemoryEventBus::default()),
+            private_bus: true,
             app: Scope::root(),
             sessions: Default::default(),
             tools: Default::default(),
@@ -299,11 +301,22 @@ impl<O: Send + 'static, P: Provider> Agent<O, P> {
         tools.into_iter().fold(self, Self::tool)
     }
     pub fn history(mut self, history: Arc<dyn History>) -> Self {
-        self.config_mut().history = history;
+        let cfg = self.config_mut();
+        if !Arc::ptr_eq(&cfg.history, &history) {
+            // A session owns live workers, a Froodi scope and journal retries.
+            // Reusing an ID on another store must not give access to them.
+            cfg.sessions = Default::default();
+            if cfg.private_bus {
+                cfg.bus = Arc::new(MemoryEventBus::default());
+            }
+            cfg.history = history;
+        }
         self
     }
     pub fn event_bus(mut self, bus: Arc<dyn EventBus>) -> Self {
-        self.config_mut().bus = bus;
+        let cfg = self.config_mut();
+        cfg.bus = bus;
+        cfg.private_bus = false;
         self
     }
     pub fn container(mut self, app: Container) -> Self {
@@ -635,11 +648,9 @@ impl<D: Send + 'static> Conversation<D> {
     /// Source records from all turns in durable history, including descendants.
     pub async fn usage_report(&self) -> Result<UsageReport, Error> {
         let events = self.history().await?;
-        let journal = if crate::background::receipts(&events).next().is_some() {
-            self.journal().await?
-        } else {
-            vec![]
-        };
+        // A foreground child can delegate to a background worker. Its charge
+        // belongs to this conversation even without a direct task receipt.
+        let journal = self.journal().await?;
         UsageReport::from_events(events.iter().chain(&journal))
     }
     pub async fn subscribe(
