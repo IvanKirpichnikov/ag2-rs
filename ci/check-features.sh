@@ -18,6 +18,17 @@ for manifest in crates/providers/ag2-*/Cargo.toml; do
     echo "Checking ag2 with $feature"
     check_ag2 --features "$feature"
 done
+for feature in duckduckgo tavily perplexity; do
+    echo "Checking ag2 with $feature"
+    check_ag2 --features "$feature"
+    dependencies=$(cargo tree --locked -p ag2 --no-default-features --features "$feature" -e normal --prefix none)
+    for service in duckduckgo tavily perplexity; do
+        if [[ $service != "$feature" && $dependencies == *"ag2-$service "* ]]; then
+            echo "$feature unexpectedly enabled $service" >&2
+            exit 1
+        fi
+    done
+done
 echo 'Checking ag2 with sqlite'
 check_ag2 --features sqlite
 echo 'Checking ag2 with full'

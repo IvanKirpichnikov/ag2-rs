@@ -1,5 +1,17 @@
 //! Reusable tool sets and scoped access to a knowledge store.
 #![forbid(unsafe_code)]
+
+#[cfg(feature = "duckduckgo")]
+pub use ag2_duckduckgo::{self as duckduckgo, DuckDuckSearchTool};
+#[cfg(feature = "perplexity")]
+pub use ag2_perplexity::{
+    self as perplexity, PerplexityAnswerTool, PerplexitySearchTool, PerplexitySearchToolkit,
+};
+#[cfg(any(feature = "duckduckgo", feature = "tavily", feature = "perplexity"))]
+pub use ag2_search as search;
+#[cfg(feature = "tavily")]
+pub use ag2_tavily::{self as tavily, TavilySearchTool};
+
 use ag2_core::{Context, Error, KnowledgeStore, RegisteredTool, Tool, normalize_knowledge_path};
 use schemars::JsonSchema;
 use serde::Deserialize;

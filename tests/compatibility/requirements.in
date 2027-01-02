@@ -1,5 +1,8 @@
-ag2[ag-ui,gemini,mcp,openai]==1.4.5
+ag2[ag-ui,ddgs,gemini,mcp,openai,perplexity,tavily]==1.4.5
 ag-ui-protocol==1.0.1
+ddgs==9.16.3
 google-genai==3.11.0
 mcp==2.4.1
 openai==3.67.0
+perplexityai==0.52.0
+tavily-python==0.8.5

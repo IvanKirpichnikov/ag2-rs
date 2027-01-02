@@ -1,0 +1,15 @@
+[package]
+name = "ag2-perplexity"
+description = "Perplexity search and answer tools for AG2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ag2-search.workspace = true
+ag2-core.workspace = true
+async-trait.workspace = true
+reqwest = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true

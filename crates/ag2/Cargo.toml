@@ -13,6 +13,9 @@ network = ["dep:ag2-network"]
 ag-ui = ["dep:ag2-ag-ui", "dep:axum"]
 mcp = ["dep:ag2-mcp"]
 tools = ["dep:ag2-tools"]
+duckduckgo = ["tools","ag2-tools/duckduckgo"]
+tavily = ["tools","ag2-tools/tavily"]
+perplexity = ["tools","ag2-tools/perplexity"]
 knowledge = ["dep:ag2-knowledge"]
 middleware = ["dep:ag2-middleware"]
 openai = ["dep:ag2-openai"]
@@ -29,7 +32,7 @@ typesafe = ["dep:ag2-typesafe"]
 fs = ["dep:ag2-fs"]
 redis = ["dep:ag2-redis"]
 sqlite = ["dep:ag2-sqlite"]
-full = ["testing","network","ag-ui","mcp","tools","knowledge","middleware","openai","anthropic","gemini","ollama","mistral","xai","zai","dashscope","vertexai","bedrock","typesafe","fs","redis","sqlite"]
+full = ["testing","network","ag-ui","mcp","tools","duckduckgo","tavily","perplexity","knowledge","middleware","openai","anthropic","gemini","ollama","mistral","xai","zai","dashscope","vertexai","bedrock","typesafe","fs","redis","sqlite"]
 
 [dependencies]
 ag2-core.workspace = true
@@ -85,3 +88,7 @@ required-features = ["knowledge"]
 [[example]]
 name = "managed_code"
 required-features = ["openai"]
+
+[[example]]
+name = "search"
+required-features = ["duckduckgo", "tavily", "perplexity"]

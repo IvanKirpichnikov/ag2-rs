@@ -1,0 +1,16 @@
+[package]
+name = "ag2-search"
+description = "HTTP and tool contracts for AG2 search integrations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ag2-core.workspace = true
+async-trait.workspace = true
+reqwest = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true

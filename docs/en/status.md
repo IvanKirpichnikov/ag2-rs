@@ -2,7 +2,7 @@
 
 [Guide](guide.md) · [Roadmap and issues](roadmap.md) · [Русский](../ru/status.md) · [Upstream](https://github.com/ag2ai/ag2/tree/v1.4.5)
 
-Development of version `0.1.0` follows the [port roadmap](roadmap.md). The workspace contains 25 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential checks require Python.
+Development of version `0.1.0` follows the [port roadmap](roadmap.md). The workspace contains 29 packages with a shared version. The API targets Rust 2024 and Tokio. Only the differential checks require Python.
 
 | Area | Available | Coverage boundary |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Development of version `0.1.0` follows the [port roadmap](roadmap.md). The works
 | [Background agents](guide.md#background-agents) | Task IDs, events, progress, results, targeted cancellation and parent delivery | Stored events survive restart. Workers are never restarted automatically |
 | [History selection](guide.md#history-selection) | Conversation filter, sliding window, token estimate and preview | Context targets keep related tools together. Full history stays in storage |
 | [Compaction](guide.md#conversation-compaction) | Post-turn window or summary, budgets, usage and persistent boundary | Full journal retained. Python `compaction_verifier` checks resumable cuts |
+| [Search](guide.md#search-tools) | DuckDuckGo, Tavily, Perplexity Search and Sonar | Local HTML and JSON, SDK requests, links, citations, images, limits and errors |
 | Tools | `#[tool]`, `Tool`, Froodi, Tower layers, limits, approvals and recovery | Rust checks input and result types. Missing tool dependencies surface at invocation |
 | [Provider files](guide.md#provider-files) | `FilesApi`, ID input, media types and pagination | Six HTTP services with local fixtures. Downloads and references depend on provider and purpose |
 | [OpenAI Decisions](guide.md#openai-decisions) | Probability, threshold, choice, scale, multiple questions, answer details and token counts | Local HTTP comparison with AG2. No tools or streaming |

@@ -317,6 +317,31 @@ AG2 1.4.5 хранит текст в `MultipartModelMessage` и байты в `f
 
 Запустите [пример](../../crates/ag2/examples/media.rs) командой `cargo run -p ag2 --example media`. Он проверяет один ответ в обычном и потоковом режимах, чтение истории и следующий ход без API-ключа.
 
+## Поисковые инструменты
+
+Включите флаг выбранного сервиса. Каждый пакет предоставляет обычный `Tool` с единственным аргументом `query`. Например, с флагом `tavily` приложение может предложить агенту поиск по новостям и задать предел в три ссылки.
+
+```rust
+use ag2::{Agent, Provider, tools::{TavilySearchTool, tavily::{TavilyOptions, Topic}}};
+
+fn researcher<P: Provider>(model: P) -> Agent<String, P> {
+    let news = TavilySearchTool::new()
+        .options(TavilyOptions { topic: Some(Topic::News), ..Default::default() })
+        .max_results(3);
+    Agent::new("desk", model).tool(news)
+}
+```
+
+| Флаг | Инструмент | Источник и результат |
+| --- | --- | --- |
+| `duckduckgo` | `DuckDuckSearchTool` | [HTML-версия DuckDuckGo](https://duckduckgo.com/duckduckgo-help-pages/features/non-javascript) без ключа. По умолчанию до пяти ссылок с заголовком и отрывком, [регион и безопасный поиск](https://duckduckgo.com/duckduckgo-help-pages/settings/params/) заданы как `us-en` и `Moderate`. Разметка сайта может меняться. При проверке доступа поиск останавливается. |
+| `tavily` | `TavilySearchTool` | [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search) использует `TAVILY_API_KEY`. Результат включает оценки, по запросу также текст страниц, ответ и адреса изображений. |
+| `perplexity` | `PerplexitySearchToolkit` | `PERPLEXITY_API_KEY`. Метод `.search()` возвращает инструмент [ранжированного поиска](https://docs.perplexity.ai/api-reference/search-post), `.answer()` даёт ответ Sonar с цитатами и отдельными частями для изображений. Через `.tools(kit)` можно подключить оба. |
+
+Укажите ключ через окружение или `.api_key(...)`. Выбирайте адрес и HTTP-клиент только из доверенной конфигурации. Переменные конкретного запуска доступны в `.options_with(|vars, options| ...)`. Для прямого запроса используйте `.run("rust").await`. В `SearchError::RateLimited` поле `retry_after` содержит число секунд, если сервис его передал. Автоматического повтора нет.
+
+Как и [AG2 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2/tools/search), Sonar отправляет синхронный запрос на `/chat/completions`. Perplexity [переводит такие запросы на Agent API](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview). У Sonar `.max_results(...)` ограничивает только список найденных страниц в ответе, сохраняя нумерацию цитат. [Локальный пример](../../crates/ag2/examples/search.rs) и [сравнение с Python](../../tests/compatibility/compare_search.py) обходятся без внешних запросов.
+
 ## Встроенные инструменты провайдеров
 
 Подключите нужные пакеты через флаги, например `openai`. Добавьте инструмент к конфигурации модели до создания агента или `DynProvider`. Объявления действуют при каждом вызове этой конфигурации, включая повторные раунды.

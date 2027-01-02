@@ -185,7 +185,7 @@ impl Binding {
 
 /// Clones refer to the same invocation. Only Shared bindings cross a
 /// delegation by reference. A sequence of reads and writes is not atomic.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Variables(Arc<RwLock<BTreeMap<String, Binding>>>);
 impl Variables {
     pub fn get(&self, key: &str) -> Option<Value> {

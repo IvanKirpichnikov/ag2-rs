@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ag2-*", "crates/ag2", "crates/storage/ag2-*", "crates/providers/ag2-*"]
+members = ["crates/ag2-*", "crates/ag2", "crates/storage/ag2-*", "crates/providers/ag2-*", "crates/search/ag2-*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ ag2-core = { path = "crates/ag2-core", version = "=0.1.0" }
 ag2-testing = { path = "crates/ag2-testing", version = "=0.1.0" }
 ag2-macros = { path = "crates/ag2-macros", version = "=0.1.0" }
 ag2-knowledge = { path = "crates/ag2-knowledge", version = "=0.1.0" }
+ag2-search = { path = "crates/search/ag2-search", version = "=0.1.0" }
 ag2-tools = { path = "crates/ag2-tools", version = "=0.1.0" }
 ag2-middleware = { path = "crates/ag2-middleware", version = "=0.1.0" }
 ag2-network = { path = "crates/ag2-network", version = "=0.1.0" }
