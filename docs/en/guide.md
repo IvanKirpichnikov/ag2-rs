@@ -323,7 +323,7 @@ Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::
 | --- | --- | --- |
 | `ag2-openai` | `OpenAIResponsesConfig`, `OpenAICompletionsConfig`, [`OpenAIDecisionsConfig`](#openai-decisions) | `OPENAI_API_KEY` |
 | `ag2-anthropic` | `AnthropicConfig` | `ANTHROPIC_API_KEY` |
-| `ag2-gemini` | `GeminiConfig` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
+| `ag2-gemini` | `GeminiConfig`, [`GeminiDecisionsConfig`](#gemini-decisions) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
 | `ag2-ollama` | `OllamaConfig` | Local use needs no key. `OLLAMA_API_KEY` is optional |
 | [`ag2-mistral`](https://docs.mistral.ai/api/endpoint/chat) | `MistralConfig` | `MISTRAL_API_KEY` |
 | [`ag2-xai`](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `XAIConfig` | `XAI_API_KEY` |
@@ -362,6 +362,25 @@ A `bool` is true at or above the threshold (0.5 by default). A number bounded by
 For multiple questions, use a flat struct with up to 400 required fields. Use `///` comments to ask each field's question and describe enum variants. The [example](../../crates/providers/ag2-openai/examples/openai_decisions.rs) covers all four forms. Read the answer details or a map keyed by field name from `metadata["answers"]` and token counts from `usage_report.total`.
 
 `question_instructions` extends the shared prompt. Use `question_parts` to add hosted images to a question. Message inputs accept text, JSON as text and inline images. Tools and streaming are unavailable. Unsupported schemas fail before sending the request. An unknown label or a model refusal returns an error. The [AG2 comparison](../../tests/compatibility/compare_openai_decisions.py) runs locally without a key.
+
+## Gemini Decisions
+
+With the `gemini` feature, use `GeminiDecisionsConfig` for the Gemini Developer API. The default model is `gemini-decision-1`. Each call sends one `POST /v1beta/decisions` request.
+
+```rust
+use ag2::{Agent, config::GeminiDecisionsConfig};
+
+let model = GeminiDecisionsConfig::default()
+    .boolean_threshold(0.75)
+    .descriptions([("true", "The receipt is visible."), ("false", "No receipt.")]);
+let desk = Agent::new("desk", model).prompt("Has the customer sent a receipt?");
+let reply = desk.ask_as::<bool>("I lost my receipt").await?;
+let probability = &reply.metadata["answers"]["noul"];
+```
+
+Use the same output types as [OpenAI Decisions](#openai-decisions). Gemini scores select the most probable level. If no valid level has a probability, the score rounds to the nearest level. The [example](../../crates/providers/ag2-gemini/examples/gemini_decisions.rs) covers four question shapes and mixed inputs. Up to 1000 field names are supported, each made of 1–64 ASCII letters, digits, `_` or `-`. Choices and scales accept 2 to 255 options.
+
+Messages carry text, JSON, images, audio, video and PDF in order. HTTPS URLs and Gemini Files uploads need a matching filename extension. Upload files with `GeminiConfig::files()`. Answers are matched by field name. Missing fields, type mismatches and blocked input return errors. Streaming and tools are unavailable. The [AG2 comparison](../../tests/compatibility/compare_gemini_decisions.py) uses local responses.
 
 ## Streaming
 
@@ -656,6 +675,7 @@ target/compat-env/bin/python tests/compatibility/compare_compact.py
 target/compat-env/bin/python tests/compatibility/compare_sqlite.py
 target/compat-env/bin/python tests/compatibility/compare_memory.py
 target/compat-env/bin/python tests/compatibility/compare_openai_decisions.py
+target/compat-env/bin/python tests/compatibility/compare_gemini_decisions.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```

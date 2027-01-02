@@ -51,7 +51,7 @@ pub mod config {
     #[cfg(feature = "dashscope")]
     pub use ag2_dashscope::DashScopeConfig;
     #[cfg(feature = "gemini")]
-    pub use ag2_gemini::GeminiConfig;
+    pub use ag2_gemini::{GeminiConfig, GeminiDecisionsConfig};
     #[cfg(feature = "mistral")]
     pub use ag2_mistral::MistralConfig;
     #[cfg(feature = "ollama")]

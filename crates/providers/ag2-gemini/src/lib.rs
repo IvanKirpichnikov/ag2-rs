@@ -1,6 +1,8 @@
 //! Gemini Developer API. Uses `GEMINI_API_KEY` or `GOOGLE_API_KEY`.
 //! A custom base URL should include the API version (e.g. `/v1beta`).
 #![forbid(unsafe_code)]
+mod decisions;
+pub use decisions::GeminiDecisionsConfig;
 
 use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Provider};
 use ag2_http::{Framing, google, provider_config};

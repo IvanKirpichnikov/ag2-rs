@@ -138,6 +138,10 @@ dependencies = [
  "ag2-core",
  "ag2-http",
  "async-trait",
+ "indexmap",
+ "reqwest",
+ "schemars",
+ "serde",
  "serde_json",
  "tokio",
 ]

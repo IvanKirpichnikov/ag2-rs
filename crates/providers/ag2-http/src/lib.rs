@@ -202,7 +202,20 @@ impl Settings {
 
     /// Keep URLs, request headers and server-supplied error bodies out of errors.
     pub async fn execute(&self, request: RequestBuilder) -> Result<reqwest::Response, Error> {
-        let response = request.send().await.map_err(|error| {
+        let response = self.execute_with_status(request).await?;
+        if !response.status().is_success() {
+            return Err(self.error(&format!("HTTP {}", response.status())));
+        }
+        Ok(response)
+    }
+
+    /// Retain the status for APIs with distinct refusal codes. Callers must
+    /// check it and keep server-supplied messages out of errors.
+    pub async fn execute_with_status(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<reqwest::Response, Error> {
+        request.send().await.map_err(|error| {
             self.error(if error.is_timeout() {
                 "request timed out"
             } else if error.is_connect() {
@@ -212,11 +225,7 @@ impl Settings {
             } else {
                 "request failed"
             })
-        })?;
-        if !response.status().is_success() {
-            return Err(self.error(&format!("HTTP {}", response.status())));
-        }
-        Ok(response)
+        })
     }
 
     pub async fn send(&self, request: RequestBuilder, framing: Framing) -> Result<Events, Error> {

@@ -204,6 +204,7 @@ fn only_public_model_identifiers_are_exported_for_every_http_provider() {
     check!(BedrockConfig, "bedrock");
     check!(DashScopeConfig, "dashscope");
     check!(GeminiConfig, "gemini");
+    check!(GeminiDecisionsConfig, "gemini-decisions");
     check!(MistralConfig, "mistral");
     check!(OllamaConfig, "ollama");
     check!(TypeSafeConfig, "typesafe");

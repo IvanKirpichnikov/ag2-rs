@@ -323,7 +323,7 @@ AG2 1.4.5 хранит текст в `MultipartModelMessage` и байты в `f
 | --- | --- | --- |
 | `ag2-openai` | `OpenAIResponsesConfig`, `OpenAICompletionsConfig`, [`OpenAIDecisionsConfig`](#openai-decisions) | `OPENAI_API_KEY` |
 | `ag2-anthropic` | `AnthropicConfig` | `ANTHROPIC_API_KEY` |
-| `ag2-gemini` | `GeminiConfig` | `GEMINI_API_KEY` или `GOOGLE_API_KEY` |
+| `ag2-gemini` | `GeminiConfig`, [`GeminiDecisionsConfig`](#gemini-decisions) | `GEMINI_API_KEY` или `GOOGLE_API_KEY` |
 | `ag2-ollama` | `OllamaConfig` | Для локального сервера ключ необязателен. Можно задать `OLLAMA_API_KEY` |
 | [`ag2-mistral`](https://docs.mistral.ai/api/endpoint/chat) | `MistralConfig` | `MISTRAL_API_KEY` |
 | [`ag2-xai`](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions) | `XAIConfig` | `XAI_API_KEY` |
@@ -362,6 +362,25 @@ let details = &reply.metadata["answers"];
 Для нескольких вопросов используйте плоскую структуру с обязательными полями (до 400). Комментарии `///` у полей задают вопросы, у вариантов enum — пояснения. В [примере](../../crates/providers/ag2-openai/examples/openai_decisions.rs) показаны все четыре формы. В `metadata["answers"]` сохраняются детали одного ответа или карта по именам полей. Статистика доступна в `usage_report.total`.
 
 `question_instructions` дополняет общий промпт, а `question_parts` позволяет добавить к вопросу изображения по URL. В самом сообщении поддерживаются текст, JSON как текст и встроенные изображения. Инструменты и потоковый режим недоступны. Неподдерживаемая схема отклоняется до отправки, неизвестная метка и отказ модели возвращают ошибку. [Проверка с AG2](../../tests/compatibility/compare_openai_decisions.py) работает локально без ключа.
+
+## Gemini Decisions
+
+С feature `gemini` используйте `GeminiDecisionsConfig` для Gemini Developer API. По умолчанию модель `gemini-decision-1` получает один запрос `POST /v1beta/decisions`.
+
+```rust
+use ag2::{Agent, config::GeminiDecisionsConfig};
+
+let model = GeminiDecisionsConfig::default()
+    .boolean_threshold(0.75)
+    .descriptions([("true", "The receipt is visible."), ("false", "No receipt.")]);
+let desk = Agent::new("desk", model).prompt("Has the customer sent a receipt?");
+let reply = desk.ask_as::<bool>("I lost my receipt").await?;
+let probability = &reply.metadata["answers"]["noul"];
+```
+
+Подходят те же типы, что и для [OpenAI Decisions](#openai-decisions). Для оценок Gemini выбирается самый вероятный уровень шкалы. Если в ответе нет вероятностей допустимых уровней, используется ближайший к среднему баллу. В [примере](../../crates/providers/ag2-gemini/examples/gemini_decisions.rs) показаны четыре формы вопросов и смешанный ввод. Допускаются до 1000 полей с именами из 1–64 латинских букв, цифр, `_` или `-`. У категорий и шкал от 2 до 255 вариантов.
+
+Текст сообщения, JSON, изображения, аудио, видео и PDF передаются последовательно. Для HTTPS-ссылок и загрузок Gemini Files нужно подходящее расширение файла. Загрузить файл можно через `GeminiConfig::files()`. Ответы сопоставляются по имени. Если поле пропущено, тип неверен или запрос заблокирован, возвращается ошибка. Стриминг и инструменты недоступны. [Сверка с AG2](../../tests/compatibility/compare_gemini_decisions.py) использует локальные ответы.
 
 ## Поток событий
 
@@ -657,6 +676,7 @@ target/compat-env/bin/python tests/compatibility/compare_compact.py
 target/compat-env/bin/python tests/compatibility/compare_sqlite.py
 target/compat-env/bin/python tests/compatibility/compare_memory.py
 target/compat-env/bin/python tests/compatibility/compare_openai_decisions.py
+target/compat-env/bin/python tests/compatibility/compare_gemini_decisions.py
 target/compat-env/bin/python tests/compatibility/compare_mcp.py
 target/compat-env/bin/python tests/compatibility/compare_ag_ui.py
 ```
