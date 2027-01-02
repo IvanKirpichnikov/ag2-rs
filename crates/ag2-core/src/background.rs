@@ -2,7 +2,7 @@
 //! model transcript and its compare-and-consume approval boundary.
 use crate::{
     agent::{Config, Start, new_id},
-    execution::Turn,
+    execution::{RunControl, Turn},
     *,
 };
 use async_trait::async_trait;
@@ -171,11 +171,11 @@ impl Route {
                 owner: None,
                 context,
             };
-            let deadline = budget.deadline();
+            let control = RunControl::new(CancellationToken::new(), Some(&task), &budget);
             let work = turn.execute_scoped(
                 Start::Ask(text.into()),
                 budget,
-                CancellationToken::new(),
+                &control,
                 &conversation.output,
                 Some(&lease),
             );
@@ -193,13 +193,9 @@ impl Route {
                 if let Ok(envelope) = self.envelope(&event)
                     && self.write(&envelope).await.is_ok()
                 {
-                    // A blocked subscriber cannot hold cancellation hostage.
-                    tokio::select! {
-                        biased;
-                        _ = self.deliver(conversation.id(), event, envelope) => (),
-                        _ = task.interrupted() => (),
-                        _ = async { if let Some(at) = deadline {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await} } => (),
-                    }
+                    let _ = control
+                        .publish(self.deliver(conversation.id(), event, envelope))
+                        .await;
                 }
             }
             self.parent

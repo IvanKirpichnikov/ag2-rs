@@ -407,3 +407,112 @@ async fn simultaneous_drivers_and_a_lagging_reader_share_one_outcome() {
     assert_eq!(history.last(), task.terminal().as_ref());
     assert_eq!(task.metadata().progress["offset"], 95);
 }
+#[tokio::test]
+async fn queued_runs_observe_cancellation_and_deadlines_before_the_first_turn_finishes() {
+    let config = TestConfig::new([
+        Step::Stream(vec!["a".into(), "b".into()]),
+        Step::from("next"),
+    ]);
+    let agent = Agent::new("desk", config.clone());
+    let chat = agent.conversation_with_id("busy").unwrap();
+    // A one-slot stream blocks on the second chunk while holding the conversation.
+    let mut first = chat.run("first");
+    let mut blocked = first.subscribe(1, OverflowPolicy::Wait).await.unwrap();
+    first.start();
+    assert!(matches!(blocked.recv().await, Some(Event::ModelRequest(_))));
+    for mode in [
+        "task cancel",
+        "task expire",
+        "task ttl",
+        "run cancel",
+        "budget timeout",
+    ] {
+        let task = if mode == "task ttl" {
+            Task::builder("owner", mode)
+                .ttl(Duration::from_millis(25))
+                .build()
+        } else {
+            Task::new("owner", mode)
+        };
+        let mut events = task.subscribe();
+        let handle = if mode == "budget timeout" {
+            agent
+                .clone()
+                .limits(Limits {
+                    timeout: Some(Duration::from_millis(25)),
+                    ..Default::default()
+                })
+                .conversation_with_id("busy")
+                .unwrap()
+        } else {
+            chat.clone()
+        };
+        let mut queued = handle.run(mode).with_task(task.clone()).unwrap();
+        queued.start();
+        tokio::task::yield_now().await;
+        match mode {
+            "task cancel" => task.cancel(),
+            "task expire" => task.expire(),
+            _ => {}
+        }
+        let expected = if mode.ends_with("cancel") {
+            TaskState::Cancelled
+        } else {
+            TaskState::Expired
+        };
+        timeout(Duration::from_secs(2), async {
+            if mode == "run cancel" {
+                queued.cancel().await.unwrap();
+            } else {
+                let result = queued.result().await;
+                assert!(matches!(
+                    (expected, result),
+                    (TaskState::Cancelled, Err(Error::Cancelled))
+                        | (TaskState::Expired, Err(Error::Limit(Limit::Time)))
+                ));
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{mode} had to wait for the active turn"));
+        assert_eq!(task.state(), expected);
+        let audit = drain(&mut events);
+        assert!(matches!(
+            audit.as_slice(),
+            [
+                Observation::TaskStarted(_),
+                Observation::TaskCancelled(_) | Observation::TaskExpired(_)
+            ]
+        ));
+        assert_eq!(audit.last(), task.terminal().as_ref());
+        assert_eq!(config.requests().len(), 1);
+    }
+    drop(blocked);
+    assert_eq!(first.result().await.unwrap().body, "ab");
+    assert_eq!(chat.ask("resume").await.unwrap().body, "next");
+}
+#[tokio::test]
+async fn budget_deadline_also_bounds_terminal_delivery_with_a_full_subscriber() {
+    let agent = Agent::new("desk", TestConfig::new(["one", "two"]))
+        .capability("answer")
+        .limits(Limits {
+            timeout: Some(Duration::from_millis(100)),
+            ..Default::default()
+        });
+    let chat = agent.conversation().unwrap();
+    let run = chat.run("first");
+    let task = run.task().unwrap().clone();
+    let blocked = run.subscribe(3, OverflowPolicy::Wait).await.unwrap();
+    // Started, request and response fill the channel. The task owns its final
+    // observation even if that fourth event cannot reach a subscriber.
+    let result = timeout(Duration::from_secs(2), run.result())
+        .await
+        .expect("terminal delivery exceeded the run deadline");
+    assert_eq!(task.state(), TaskState::Completed);
+    assert!(matches!(
+        task.terminal(),
+        Some(Observation::TaskCompleted(_))
+    ));
+    assert_eq!(result.unwrap().body, "one");
+    drop(blocked);
+    assert_eq!(chat.ask("second").await.unwrap().body, "two");
+}

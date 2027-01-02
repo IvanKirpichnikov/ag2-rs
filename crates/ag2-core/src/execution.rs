@@ -11,6 +11,59 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
+/// All blocking phases of a run share one absolute deadline. An interrupted
+/// observer must not prevent an already completed task from returning.
+pub(crate) struct RunControl<'a> {
+    cancel: CancellationToken,
+    task: Option<&'a Task>,
+    deadline: Option<tokio::time::Instant>,
+}
+impl<'a> RunControl<'a> {
+    pub fn new(cancel: CancellationToken, task: Option<&'a Task>, budget: &Budget) -> Self {
+        Self {
+            cancel,
+            task,
+            deadline: budget.deadline(),
+        }
+    }
+
+    async fn interrupted(&self) -> Error {
+        tokio::select! {
+            biased;
+            _=self.cancel.cancelled()=>Error::Cancelled,
+            _=async{
+                if let Some(time)=self.deadline{tokio::time::sleep_until(time).await}
+                else{std::future::pending::<()>().await}
+            }=>Error::Limit(Limit::Time),
+            error=async{
+                if let Some(task)=self.task{task.interrupted().await}
+                else{std::future::pending().await}
+            }=>error,
+        }
+    }
+
+    async fn run<T>(&self, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+        tokio::select! {
+            biased;
+            error=self.interrupted()=>Err(error),
+            result=work=>result,
+        }
+    }
+
+    /// The owner already has the outcome. Make a best effort to publish it
+    /// even if interrupted, without waiting past the caller's deadline.
+    pub async fn publish(
+        &self,
+        send: impl Future<Output = Result<(), Error>>,
+    ) -> Result<(), Error> {
+        tokio::select! {
+            biased;
+            result=send=>result,
+            _=self.interrupted()=>Ok(()),
+        }
+    }
+}
+
 pub(crate) struct Turn<'a, D> {
     pub conversation: &'a Conversation<D>,
     pub bus: Arc<dyn EventBus>,
@@ -32,11 +85,7 @@ impl<D: Send + 'static> Turn<'_, D> {
         cancel: CancellationToken,
         output: &ResponseSchema<O>,
     ) -> Result<AgentReply<O, D>, Error> {
-        let _guard = tokio::select! {
-            biased;
-            _=cancel.cancelled()=>return Err(Error::Cancelled),
-            guard=self.session.gate.lock()=>guard,
-        };
+        let control = RunControl::new(cancel, self.task.as_ref(), &budget);
         let lease = self
             .task
             .as_ref()
@@ -50,7 +99,7 @@ impl<D: Send + 'static> Turn<'_, D> {
             })
             .transpose()?;
         let result = self
-            .execute_scoped(start, budget, cancel.clone(), output, lease.as_ref())
+            .execute_scoped(start, budget, &control, output, lease.as_ref())
             .await;
         if let (Some(task), Some(lease)) = (&self.task, lease)
             && let Some(terminal) = lease.end(
@@ -59,15 +108,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                     .map(|reply| (Value::String(reply.body.clone()), reply.usage)),
             )
         {
-            // The owner always has the terminal observation. Cancellation and
-            // expiry must also work if an optional bus subscriber stopped reading.
-            let published = tokio::select! {
-                biased;
-                sent=task.publish(terminal)=>sent,
-                _=cancel.cancelled()=>Err(Error::Cancelled),
-                _=task.interrupted()=>Err(Error::Cancelled),
-                _=std::future::ready(()), if matches!(result,Err(Error::Limit(Limit::Time)))=>Ok(()),
-            };
+            let published = control.publish(task.publish(terminal)).await;
             if result.is_ok() {
                 published?;
             }
@@ -79,10 +120,18 @@ impl<D: Send + 'static> Turn<'_, D> {
         &self,
         start: Start,
         budget: Budget,
-        cancel: CancellationToken,
+        control: &RunControl<'_>,
         output: &ResponseSchema<O>,
         lease: Option<&crate::task::TaskLease>,
     ) -> Result<AgentReply<O, D>, Error> {
+        let _guard = control
+            .run(async {
+                if let Some(lease) = lease {
+                    lease.initialize().await?;
+                }
+                Ok(self.session.gate.lock().await)
+            })
+            .await?;
         let request = self.session.scope.child(DefaultScope::Request)?;
         if let Some(owner) = self.owner {
             if !matches!(self.config.inheritance, Inheritance::SharedSession) {
@@ -90,43 +139,35 @@ impl<D: Send + 'static> Turn<'_, D> {
             }
             owner.track(request.clone())?;
         }
-        let deadline = async {
-            if let Some(time) = budget.deadline() {
-                tokio::time::sleep_until(time).await
-            } else {
-                std::future::pending::<()>().await
-            }
-        };
-        let result = tokio::select! {
-            biased;
-            _=cancel.cancelled()=>Err(Error::Cancelled),
-            _=deadline=>Err(Error::Limit(Limit::Time)),
-            error=async{
-                if let Some(task)=&self.task{task.interrupted().await}else{std::future::pending().await}
-            }=>Err(error),
-            r=async{
-                if let Some(lease)=lease{lease.initialize().await?;}
+        let result = control
+            .run(async {
                 let mut reply = {
-                    let (reply, events, plugins) = self.drive(start, &request, &budget, output).await?;
-                    plugins.complete(&CompletedTurn {
-                        agent: &self.config.name,
-                        conversation_id: self.id(),
-                        events: &events,
-                        history: self.config.history.as_ref(),
-                        budget: &budget,
-                        bus: self.bus.as_ref(),
-                    }).await;
+                    let (reply, events, plugins) =
+                        self.drive(start, &request, &budget, output).await?;
+                    plugins
+                        .complete(&CompletedTurn {
+                            agent: &self.config.name,
+                            conversation_id: self.id(),
+                            events: &events,
+                            history: self.config.history.as_ref(),
+                            budget: &budget,
+                            bus: self.bus.as_ref(),
+                        })
+                        .await;
                     reply
                 };
-                if let Some((trigger,strategy))=&self.config.compaction {
-                    reply.compaction=self.maintain(*trigger,strategy,&budget).await;
+                if let Some((trigger, strategy)) = &self.config.compaction {
+                    reply.compaction = self.maintain(*trigger, strategy, &budget).await;
                 }
                 reply.usage = budget.usage();
                 reply.usage_report = budget.report();
-                if let Some(task)=&self.task{task.check_running()?;}
+                if let Some(task) = &self.task {
+                    task.check_running()?;
+                }
                 Ok(reply)
-            }=>r,
-        };
+            })
+            .await;
+        // Finalizers must run to completion even if cancellation won the race.
         request.plugins.lock().unwrap().outcome = match &result {
             Ok(_) => PluginExit::Completed,
             Err(Error::Cancelled) => PluginExit::Cancelled,
