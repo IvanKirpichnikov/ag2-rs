@@ -153,7 +153,7 @@ impl UsageRecord {
             path: vec![],
         }
     }
-    pub(crate) fn for_model(response: &ModelResponse) -> Option<Self> {
+    pub(crate) fn for_model(response: &ModelResponse, kind: &str) -> Option<Self> {
         let usage = response.counters();
         if usage.is_empty() {
             return None;
@@ -163,7 +163,7 @@ impl UsageRecord {
             model: get("model"),
             provider: get("provider"),
             finish_reason: get("finish_reason"),
-            ..Self::new("model_call", usage)
+            ..Self::new(kind, usage)
         })
     }
     fn decode(value: &Value) -> Result<Self, Error> {

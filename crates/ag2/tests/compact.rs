@@ -385,24 +385,66 @@ async fn reopen_with_a_new_agent_and_continue_from_the_file_boundary() -> Result
     assert_eq!(reopened.history().await?.len(), 6);
     Ok(())
 }
+#[tool]
+fn failed_lookup() -> Result<String, std::io::Error> {
+    Err(std::io::Error::other("private backend error"))
+}
+
 #[tokio::test]
 async fn recorded_actions_preserve_failures_without_dispatch() -> Result<(), Error> {
     let call = ToolCall::new("missing", json!({"z":1,"a":2}));
+    let failed = ToolCall::new("failed_lookup", json!({}));
     let model = TestConfig::new([
-        ModelResponse::calls(vec![call.clone()]),
+        ModelResponse::calls(vec![call.clone(), failed.clone()]),
         ModelResponse::text("answer"),
     ]);
-    let reply = Agent::new("desk", model).ask("go").await?;
+    let reply = Agent::new("desk", model)
+        .tool(failed_lookup)
+        .ask("go")
+        .await?;
     let events = reply.history().await?;
     let replay = Replay::inspect(&events)?;
     let actions = replay.actions()?;
-    assert_eq!(actions.len(), 1);
+    assert_eq!(actions.len(), 2);
     assert_eq!(actions[0].call, call);
-    assert_eq!(actions[0].failure, Some(ToolFailureKind::Execution));
+    assert_eq!(actions[0].failure, Some(ToolFailureKind::NotFound));
+    assert_eq!(actions[1].call, failed);
+    assert_eq!(actions[1].failure, Some(ToolFailureKind::Execution));
+    assert_eq!(actions[1].output, ToolResult::new("Tool execution failed"));
     assert_eq!(actions[0].signature(), "missing({\"a\":2,\"z\":1})");
     assert_eq!(actions[0].output, ToolResult::new("Tool execution failed"));
     let post = CompactStrategy::tail_window(2).compact(&events).await?;
     assert_eq!(post.cut, events.len() - 1);
     assert_eq!(post.events, events[events.len() - 1..]);
+    Ok(())
+}
+#[tokio::test]
+async fn total_only_charge_blocks_auxiliary_model_without_losing_the_reply() -> Result<(), Error> {
+    let summary = TestConfig::new(["should not run"]).with_token_bound(1);
+    let response = ModelResponse::text("answer").with_usage(UsageDetails {
+        total_tokens: Some(10),
+        ..Default::default()
+    });
+    let chat = Agent::new(
+        "desk",
+        TestConfig::new([response.clone(), response]).with_token_bound(10),
+    )
+    .compact(
+        CompactTrigger::events(2),
+        CompactStrategy::summarize(2, summary.clone()),
+    )
+    .limits(Limits {
+        tokens: Some(10),
+        policy: TokenPolicy::Strict,
+        ..Default::default()
+    })
+    .conversation()?;
+    chat.ask("first").await?;
+    let reply = chat.ask("second").await?;
+    assert_eq!(reply.body, "answer");
+    assert_eq!(reply.usage_report.total.total_tokens, Some(10));
+    assert_eq!(chat.usage_report().await?.total.total_tokens, Some(20));
+    assert_eq!(reply.compaction, Some(CompactionOutcome::Failed));
+    assert!(summary.requests().is_empty());
     Ok(())
 }

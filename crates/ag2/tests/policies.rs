@@ -226,3 +226,102 @@ async fn isolated_subagent_cannot_hide_a_parent_limit() {
     assert_eq!(model.requests().len(), 1);
     assert!(child.provider().requests().is_empty());
 }
+#[tokio::test]
+async fn token_admission_accounts_for_partial_total_and_inconsistent_measurements() {
+    let total_only = UsageDetails {
+        total_tokens: Some(10),
+        ..Default::default()
+    };
+    let partial = UsageDetails {
+        prompt_tokens: Some(4),
+        ..Default::default()
+    };
+    let understated = UsageDetails {
+        prompt_tokens: Some(8),
+        completion_tokens: Some(2),
+        total_tokens: Some(2),
+        ..Default::default()
+    };
+    for (details, policy, limit) in [
+        (total_only, TokenPolicy::Strict, 10),
+        (total_only, TokenPolicy::Soft, 10),
+        (partial, TokenPolicy::Strict, 14),
+        (UsageDetails::default(), TokenPolicy::Strict, 10),
+        (understated, TokenPolicy::Strict, 12),
+    ] {
+        let first =
+            ModelResponse::calls(vec![ToolCall::new("noop", json!({}))]).with_usage(details);
+        let model = TestConfig::new([Step::from(first), Step::from("extra")]).with_token_bound(10);
+        let chat = Agent::new("limited", model.clone())
+            .limits(Limits {
+                tokens: Some(limit),
+                policy,
+                ..Default::default()
+            })
+            .conversation()
+            .unwrap();
+        assert!(
+            matches!(chat.ask("go").await, Err(Error::Limit(Limit::Tokens))),
+            "{details:?} under {policy:?}"
+        );
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(chat.usage_report().await.unwrap().total, details);
+    }
+}
+
+#[tokio::test]
+async fn strict_reservation_releases_only_confirmed_unused_tokens() {
+    for details in [
+        UsageDetails {
+            prompt_tokens: Some(2),
+            completion_tokens: Some(1),
+            ..Default::default()
+        },
+        UsageDetails {
+            total_tokens: Some(0),
+            ..Default::default()
+        },
+        UsageDetails {
+            total_tokens: Some(3),
+            ..Default::default()
+        },
+    ] {
+        let first =
+            ModelResponse::calls(vec![ToolCall::new("noop", json!({}))]).with_usage(details);
+        let model = TestConfig::new([Step::from(first), Step::from("done")]).with_token_bound(10);
+        let reply = Agent::new("limited", model.clone())
+            .limits(Limits {
+                tokens: Some(13),
+                policy: TokenPolicy::Strict,
+                ..Default::default()
+            })
+            .ask("go")
+            .await
+            .unwrap();
+        assert_eq!(reply.body, "done");
+        assert_eq!(model.requests().len(), 2);
+    }
+}
+#[tokio::test]
+async fn reported_total_above_a_certified_bound_is_recorded_once_and_rejected() {
+    let response = ModelResponse::text("answer").with_usage(UsageDetails {
+        total_tokens: Some(11),
+        ..Default::default()
+    });
+    let chat = Agent::new("limited", TestConfig::new([response]).with_token_bound(10))
+        .limits(Limits {
+            tokens: Some(50),
+            policy: TokenPolicy::Strict,
+            ..Default::default()
+        })
+        .conversation()
+        .unwrap();
+    assert!(matches!(
+        chat.ask("go").await,
+        Err(Error::Limit(Limit::Tokens))
+    ));
+    let report = chat.usage_report().await.unwrap();
+    assert_eq!(report.records.len(), 1);
+    assert_eq!(report.total.total_tokens, Some(11));
+    assert_eq!(report.total.prompt_tokens, None);
+}

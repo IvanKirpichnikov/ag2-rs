@@ -545,6 +545,8 @@ The [Rust example](../../crates/ag2/examples/replay.rs) and [Python comparison](
 
 `Limits` covers depth, model and tool calls, time and tokens for a run including its children. A child's own limit can be isolated or propagated through `ChildFailure`. Reaching a parent limit stops that run. Soft token accounting uses actual consumption and may overshoot on the final request. Strict accounting requires a certified upper bound from `Provider::token_bound` before dispatch.
 
+Admission uses the larger of `total_tokens` and the sum of reported input and output tokens. If the total is unknown and either counter is missing, strict mode retains the full reservation for that call. Usage reports keep only the actual measurements. The same rules apply to summaries and memory updates.
+
 For peer collaboration enable `network`. The [team example](../../crates/ag2/examples/team.rs) registers agents in a `Hub`, opens a `Discussion` and runs three turns. Other options include `Consulting`, `ConversationProtocol`, `Workflow` and custom implementations of `ChannelProtocol`. `FileWal` supports channel recovery. Register the handlers again after restarting.
 
 ## Tasks and checkpoints

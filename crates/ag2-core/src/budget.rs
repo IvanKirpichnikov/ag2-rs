@@ -1,4 +1,4 @@
-use crate::{Error, EventBus, History, Limit, Usage, UsageRecord, UsageReport};
+use crate::{Error, EventBus, History, Limit, ModelResponse, Usage, UsageRecord, UsageReport};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -23,6 +23,9 @@ struct Counts {
     models: usize,
     tools: usize,
     usage: Usage,
+    // Admission may know a total or have to retain an unmeasured strict
+    // reservation without inventing an input/output split in public reports.
+    spent: u64,
     reserved: u64,
 }
 pub(crate) struct UsageTarget {
@@ -96,7 +99,7 @@ impl Budget {
 
     /// Publish at the source and forward the same identity to each ancestor.
     /// No lock is held while a storage or delivery backend is awaited.
-    pub async fn record(&self, mut record: UsageRecord) -> Result<(), Error> {
+    async fn record(&self, mut record: UsageRecord) -> Result<(), Error> {
         let source = &self.0.last().unwrap().target;
         record.conversation_id = Some(source.id.clone());
         record.agent_name = Some(source.agent.clone());
@@ -169,7 +172,7 @@ impl Budget {
             let mut amount = 0;
             if let Some(tokens) = node.limits.tokens {
                 let remaining = tokens
-                    .saturating_sub(state.usage.total())
+                    .saturating_sub(state.spent)
                     .saturating_sub(state.reserved);
                 if remaining == 0 {
                     return Err(node.reject(Limit::Tokens));
@@ -203,19 +206,38 @@ pub(crate) struct Reservation {
     held: Vec<u64>,
 }
 impl Reservation {
-    pub fn finish(mut self, usage: Usage) -> Result<(), Error> {
-        for (node, held) in self.budget.0.iter().zip(&mut self.held) {
+    /// Settle each admitted call once. Record even an over-bound measurement
+    /// before returning an error, for both regular and maintenance calls.
+    pub async fn finish(
+        self,
+        response: &ModelResponse,
+        kind: &str,
+    ) -> Result<Option<UsageRecord>, Error> {
+        let details = response.counters();
+        let usage = details.basic();
+        let known = usage.total().max(details.total_tokens.unwrap_or_default());
+        let complete = details.total_tokens.is_some()
+            || (details.prompt_tokens.is_some() && details.completion_tokens.is_some());
+        for (node, held) in self.budget.0.iter().zip(self.held) {
             let mut counts = node.counts.lock().unwrap();
             counts.usage += usage;
+            counts.spent =
+                counts
+                    .spent
+                    .saturating_add(if complete { known } else { known.max(held) });
+            counts.reserved -= held;
             if matches!(node.limits.policy, TokenPolicy::Strict)
                 && node.limits.tokens.is_some()
-                && usage.total() > *held
+                && known > held
             {
                 node.reject(Limit::Tokens);
             }
-            counts.reserved -= *held;
-            *held = 0;
         }
-        self.budget.check()
+        let charge = UsageRecord::for_model(response, kind);
+        if let Some(record) = &charge {
+            self.budget.record(record.clone()).await?;
+        }
+        self.budget.check()?;
+        Ok(charge)
     }
 }

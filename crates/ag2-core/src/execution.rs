@@ -289,11 +289,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                     stream: DeltaSink::for_stream(self.bus.clone(), self.id()),
                 })
                 .await?;
-            let charged = reservation.finish(response.counters().basic());
-            if let Some(spend) = UsageRecord::for_model(&response) {
-                budget.record(spend).await?;
-            }
-            charged?;
+            reservation.finish(&response, "model_call").await?;
             response.validate_output()?;
             let mut event = Event::response(&response);
             if response.tool_calls.is_empty() {

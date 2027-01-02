@@ -230,17 +230,10 @@ pub(crate) async fn auxiliary_model(
         .map(|b| b.reserve(model.token_bound(&request)))
         .transpose()?;
     let response = model.complete(request, DeltaSink::default()).await?;
-    let charged = reservation
-        .map(|r| r.finish(response.counters().basic()))
-        .transpose();
-    let mut usage = UsageRecord::for_model(&response);
-    if let Some(record) = &mut usage {
-        record.kind = kind.into();
-        if let Some(b) = budget {
-            b.record(record.clone()).await?;
-        }
-    }
-    charged?;
+    let usage = match reservation {
+        Some(held) => held.finish(&response, kind).await?,
+        None => UsageRecord::for_model(&response, kind),
+    };
     if !response.tool_calls.is_empty() || response.content.trim().is_empty() {
         return Err(Error::Provider(
             "maintenance requires a text response".into(),
