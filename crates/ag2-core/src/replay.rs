@@ -43,6 +43,9 @@ impl RecordedAction {
 pub struct Replay {
     events: Vec<Event>,
     point: ReplayPoint,
+    // Preserve the verified unfinished round for the executor. Never infer
+    // pending calls a second time from the untrusted tail of the transcript.
+    batch: Option<ToolBatch>,
 }
 
 impl Replay {
@@ -106,6 +109,12 @@ impl Replay {
             })
             .collect()
     }
+    pub(crate) fn into_batch(self) -> Result<(Vec<Event>, ToolBatch), Error> {
+        Ok((
+            self.events,
+            self.batch.ok_or_else(|| invalid("no active tool batch"))?,
+        ))
+    }
     pub fn into_events(self) -> Vec<Event> {
         self.events
     }
@@ -148,8 +157,10 @@ fn ensure_top_level(item: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-#[derive(Default)]
-struct Batch {
+/// One round of tool calls, indexed in model order. Both live and restored
+/// calls must satisfy these invariants before any handler can run.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ToolBatch {
     calls: Vec<ToolCall>,
     positions: HashMap<String, usize>,
     announced: HashSet<String>,
@@ -158,12 +169,11 @@ struct Batch {
     listed: bool,
 }
 
-impl Batch {
-    fn new(response: &Event) -> Result<Self, Error> {
-        let calls = response.calls()?;
+impl ToolBatch {
+    fn new(calls: Vec<ToolCall>) -> Result<Self, Error> {
         let mut positions = HashMap::new();
         for (i, c) in calls.iter().enumerate() {
-            if c.id.is_empty()
+            if c.id.trim().is_empty()
                 || c.name.trim().is_empty()
                 || !c.arguments.is_object()
                 || positions.insert(c.id.clone(), i).is_some()
@@ -177,6 +187,24 @@ impl Batch {
             ..Self::default()
         })
     }
+    pub(crate) fn from_provider(calls: Vec<ToolCall>) -> Result<Self, Error> {
+        Self::new(calls).map_err(|_| Error::Provider("duplicate or malformed tool call".into()))
+    }
+    pub(crate) fn pending(&self) -> impl Iterator<Item = &ToolCall> {
+        self.calls
+            .iter()
+            .filter(|c| !self.results.contains_key(&c.id))
+    }
+    pub(crate) fn into_ordered(self) -> (Vec<ToolCall>, Vec<Option<Event>>) {
+        let mut completed = self.results;
+        let slots = self
+            .calls
+            .iter()
+            .map(|c| completed.remove(&c.id).map(Event::ToolResult))
+            .collect();
+        (self.calls, slots)
+    }
+
     fn call(&self, id: &str) -> Result<&ToolCall, Error> {
         let index = self
             .positions
@@ -263,7 +291,7 @@ impl TryFrom<Vec<Event>> for Replay {
     type Error = Error;
     fn try_from(source: Vec<Event>) -> Result<Self, Error> {
         let mut events = Vec::with_capacity(source.len());
-        let mut batch = Batch::default();
+        let mut batch = ToolBatch::default();
         let mut approval = None;
         for event in source {
             if approval.is_some() {
@@ -280,7 +308,7 @@ impl TryFrom<Vec<Event>> for Replay {
                 }
                 Event::ModelResponse(_) => {
                     // Event::messages validates text, files and interleaving below.
-                    batch = Batch::new(&event)?;
+                    batch = ToolBatch::new(event.calls()?)?;
                 }
                 Event::ToolCalls(_) => {
                     if batch.listed || batch.calls.is_empty() || event.calls()? != batch.calls {
@@ -297,6 +325,7 @@ impl TryFrom<Vec<Event>> for Replay {
                         .as_array()
                         .filter(|a| !a.is_empty())
                         .ok_or_else(|| invalid("empty result batch"))?;
+                    let split = !batch.grouped.is_empty();
                     let mut new = Vec::new();
                     for entry in items {
                         if batch.remember(entry.clone(), true)? {
@@ -308,8 +337,13 @@ impl TryFrom<Vec<Event>> for Replay {
                         // batches. Present a single batch in model call order.
                         let mut record = data.clone();
                         record["results"] = Value::Array(batch.ordered());
+                        // A sliding window must still protect the original split
+                        // round when service input follows its merged results.
+                        if split {
+                            record["ag2_rs_split"] = Value::Bool(true);
+                        }
                         events.push(Event::ToolResults(record));
-                        batch = Batch::default();
+                        batch = ToolBatch::default();
                     } else {
                         // Retain every completed action while its siblings await
                         // results. Do not treat a partial wrapper as a trigger.
@@ -345,7 +379,7 @@ impl TryFrom<Vec<Event>> for Replay {
         if !batch.calls.is_empty() && batch.complete() {
             let ordered: Vec<_> = batch.ordered().into_iter().map(Event::ToolResult).collect();
             events.push(Event::results(&ordered));
-            batch = Batch::default();
+            batch = ToolBatch::default();
         }
         Event::messages(&events)?;
         let point = if let Some(point) = approval {
@@ -366,6 +400,11 @@ impl TryFrom<Vec<Event>> for Replay {
                 _ => return Err(invalid("no replayable event")),
             }
         };
-        Ok(Self { events, point })
+        let batch = (!batch.calls.is_empty()).then_some(batch);
+        Ok(Self {
+            events,
+            point,
+            batch,
+        })
     }
 }

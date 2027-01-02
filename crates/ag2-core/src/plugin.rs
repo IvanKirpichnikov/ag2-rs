@@ -368,7 +368,11 @@ impl ToolRound<'_> {
     }
     /// Refuse to hand an interrupted call to another plugin or a fallback
     /// remote tool. Verify before consuming the single-use approval.
-    pub fn verify(&self, events: &[Event], pending: &[ToolCall]) -> Result<(), Error> {
+    pub fn verify<'a>(
+        &self,
+        events: &[Event],
+        pending: impl IntoIterator<Item = &'a ToolCall>,
+    ) -> Result<(), Error> {
         let response = events.iter().rev().find_map(|e| {
             if let Event::ModelResponse(data) = e {
                 Some(data)

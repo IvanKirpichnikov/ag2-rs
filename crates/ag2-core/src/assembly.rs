@@ -258,7 +258,7 @@ fn split_round(events: &[Event]) -> Option<usize> {
     let mut groups = 0;
     for (i, event) in events.iter().enumerate().rev() {
         match event {
-            Event::ToolResults(_) => groups += 1,
+            Event::ToolResults(v) => groups += if v["ag2_rs_split"] == true { 2 } else { 1 },
             Event::ModelRequest(v)
                 if v["__event__"] == "ag2.events.input_events.DrainedModelRequest" => {}
             Event::ModelRequest(_) => break,

@@ -199,4 +199,9 @@ async fn explicit_public_tool_error_survives_reload() {
         Event::messages(&restored).unwrap()[2].content,
         "Please retry"
     );
+    let replay = ag2::Replay::inspect(&restored).unwrap();
+    assert_eq!(
+        replay.actions().unwrap()[0].failure,
+        Some(ToolFailureKind::NotFound)
+    );
 }

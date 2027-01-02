@@ -134,3 +134,36 @@ async fn approvals_cannot_be_bypassed_by_submitting_external_results() {
         "approved"
     );
 }
+#[tokio::test]
+async fn client_results_never_mutate_an_unverified_transcript() {
+    use ag2::{History, MemoryHistory};
+    use std::sync::Arc;
+    let call = ToolCall::new("pick", json!({}));
+    let store = Arc::new(MemoryHistory::default());
+    let model = TestConfig::new([Step::from(call.clone()), Step::from("unused")]);
+    let chat = Agent::new("desk", model.clone())
+        .history(store.clone())
+        .client_tools([client("pick")])
+        .unwrap()
+        .conversation()
+        .unwrap();
+    assert!(matches!(
+        chat.ask("choose").await,
+        Err(Error::ClientToolsRequired(_))
+    ));
+    store
+        .append(
+            chat.id(),
+            &[Event::Unknown(json!({"__event__":"unsupported"}))],
+        )
+        .await
+        .unwrap();
+    let before = chat.history().await.unwrap();
+    assert!(
+        chat.client_results([(call.id, ToolResult::new("chosen"))])
+            .await
+            .is_err()
+    );
+    assert_eq!(chat.history().await.unwrap(), before);
+    assert_eq!(model.requests().len(), 1);
+}

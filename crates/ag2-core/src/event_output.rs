@@ -17,6 +17,38 @@ enum Slot {
     Inline(Input),
 }
 
+impl ModelResponse {
+    /// Reject output that could not be decoded after a history round trip.
+    /// Check the original bytes and references without re-encoding large files.
+    pub(crate) fn validate_output(&self) -> Result<(), Error> {
+        if !self.parts.is_empty() && self.content != Self::text_of(&self.parts) {
+            return Err(Error::Provider(
+                "model text disagrees with output parts".into(),
+            ));
+        }
+        for input in &self.parts {
+            let valid = match &input.part {
+                Part::Binary(b) => !b.data.is_empty() && !b.media_type.trim().is_empty(),
+                Part::Text { .. } => true,
+                part => valid_inline(part),
+            };
+            if !valid {
+                return Err(Error::Provider("incomplete model output part".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_inline(part: &Part) -> bool {
+    match part {
+        Part::Url { url, .. } => !url.trim().is_empty(),
+        Part::FileId { file_id, .. } => !file_id.trim().is_empty(),
+        Part::Data { .. } => true,
+        _ => false,
+    }
+}
+
 pub(super) fn encode(response: &ModelResponse) -> (Value, Value) {
     if response.parts.is_empty()
         || matches!(response.parts.as_slice(),
@@ -81,30 +113,85 @@ fn file(value: &Value) -> Result<Input, Error> {
     Ok(input)
 }
 
+/// Parse the message once for replay and sizing. File payloads stay encoded
+/// until a caller actually needs to reconstruct the model output.
+struct Layout<'a> {
+    texts: Vec<&'a str>,
+    files: &'a [Value],
+    fields: Map<String, Value>,
+    slots: Option<Vec<Slot>>,
+}
+impl<'a> Layout<'a> {
+    fn parse(value: &'a Value) -> Result<Self, Error> {
+        let message = &value["message"];
+        let mut fields = metadata(message, "metadata")?;
+        let texts = if message.is_null() {
+            Vec::new()
+        } else {
+            match field(message, "__event__")? {
+                "ag2.events.types.ModelMessage" => vec![field(message, "content")?],
+                "ag2.events.types.MultipartModelMessage" => message["parts"]
+                    .as_array()
+                    .ok_or_else(incomplete)?
+                    .iter()
+                    .map(|s| s.as_str().ok_or_else(incomplete))
+                    .collect::<Result<_, _>>()?,
+                kind => return Err(Error::UnsupportedEvent(kind.into())),
+            }
+        };
+        let files = match value.get("files") {
+            Some(v) => v.as_array().ok_or_else(incomplete)?.as_slice(),
+            None => &[],
+        };
+        let slots = fields
+            .remove("ag2_rs_parts")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| incomplete())?;
+        Ok(Self {
+            texts,
+            files,
+            fields,
+            slots,
+        })
+    }
+}
+
+pub(crate) fn output_cost(
+    value: &Value,
+    scale: std::num::NonZeroUsize,
+    inline: impl Fn(Input) -> usize,
+) -> Result<usize, Error> {
+    let layout = Layout::parse(value)?;
+    // AG2's MultipartModelMessage.content joins text without separators
+    // before applying integer division. Every response file costs 1000.
+    let chars = layout
+        .texts
+        .iter()
+        .map(|t| t.chars().count())
+        .fold(0usize, usize::saturating_add);
+    let base = (chars / scale).saturating_add(layout.files.len().saturating_mul(1000));
+    Ok(layout
+        .slots
+        .into_iter()
+        .flatten()
+        .filter_map(|s| match s {
+            Slot::Inline(part) => Some(inline(part)),
+            _ => None,
+        })
+        .fold(base, usize::saturating_add))
+}
+
 pub(super) fn decode(value: &Value) -> Result<Vec<Input>, Error> {
-    let message = &value["message"];
-    let mut fields = metadata(message, "metadata")?;
-    let texts = if message.is_null() {
-        Vec::new()
-    } else {
-        match field(message, "__event__")? {
-            "ag2.events.types.ModelMessage" => vec![field(message, "content")?],
-            "ag2.events.types.MultipartModelMessage" => message["parts"]
-                .as_array()
-                .ok_or_else(incomplete)?
-                .iter()
-                .map(|s| s.as_str().ok_or_else(incomplete))
-                .collect::<Result<_, _>>()?,
-            kind => return Err(Error::UnsupportedEvent(kind.into())),
-        }
-    };
-    let files = match value.get("files") {
-        Some(v) => v.as_array().ok_or_else(incomplete)?.as_slice(),
-        None => &[],
-    };
+    let Layout {
+        texts,
+        files,
+        fields,
+        slots,
+    } = Layout::parse(value)?;
     let mut texts = texts.into_iter();
     let mut files = files.iter().map(file);
-    let Some(layout) = fields.remove("ag2_rs_parts") else {
+    let Some(layout) = slots else {
         // Python does not store interleaving. Preserve each list in source order.
         let mut parts = texts
             .map(|text| {
@@ -118,7 +205,6 @@ pub(super) fn decode(value: &Value) -> Result<Vec<Input>, Error> {
         }
         return Ok(parts);
     };
-    let layout: Vec<Slot> = serde_json::from_value(layout).map_err(|_| incomplete())?;
     let mut parts = Vec::with_capacity(layout.len());
     for slot in layout {
         parts.push(match slot {
@@ -146,11 +232,8 @@ pub(super) fn decode(value: &Value) -> Result<Vec<Input>, Error> {
                 input
             }
             Slot::Inline(input) => {
-                match &input.part {
-                    Part::Url { url, .. } if !url.trim().is_empty() => {}
-                    Part::FileId { file_id, .. } if !file_id.is_empty() => {}
-                    Part::Data { .. } => {}
-                    _ => return Err(incomplete()),
+                if !valid_inline(&input.part) {
+                    return Err(incomplete());
                 }
                 input
             }

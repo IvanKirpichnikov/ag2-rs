@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "event_output.rs"]
 mod output;
+pub(crate) use output::output_cost;
 
 pub(crate) fn now() -> f64 {
     SystemTime::now()
@@ -252,6 +253,24 @@ impl Event {
             json!({"__event__":"ag2.events.tool_events.ToolResultsEvent","created_at":now(),"results":events}),
         )
     }
+    /// Journal the response and its announcements as one append. Preserve the
+    /// timestamps and provider metadata of the original call records.
+    pub(crate) fn with_announcements(self) -> Result<Vec<Event>, Error> {
+        let Self::ModelResponse(v) = &self else {
+            return Err(Error::Config("expected model response".into()));
+        };
+        let batch = v["tool_calls"].clone();
+        let calls = batch["calls"]
+            .as_array()
+            .ok_or_else(|| Error::Provider("missing tool calls".into()))?
+            .clone();
+        let mut events = Vec::with_capacity(calls.len() + 2);
+        events.push(self);
+        events.push(Self::ToolCalls(batch));
+        events.extend(calls.into_iter().map(Self::ToolCall));
+        Ok(events)
+    }
+
     pub fn calls(&self) -> Result<Vec<ToolCall>, Error> {
         let v = match self {
             Self::ModelResponse(v) => &v["tool_calls"],

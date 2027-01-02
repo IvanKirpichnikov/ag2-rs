@@ -12,31 +12,27 @@ impl Event {
 
 pub(crate) fn estimate(event: &Event, scale: NonZeroUsize) -> Result<usize, Error> {
     let count = |s: &str| s.chars().count() / scale;
+    let part = |p: Input| match p.part {
+        Part::Text { content } => count(&content),
+        Part::Data { data } => count(&data_text(&data)),
+        Part::FileId { .. } => 1000,
+        Part::Binary(b) if b.kind == BinaryType::Binary && b.media_type.starts_with("video/") => {
+            2000
+        }
+        Part::Binary(b) => media(b.kind),
+        Part::Url { kind, .. } => media(kind),
+    };
     let parts = |inputs: Vec<Input>| {
         inputs
             .into_iter()
-            .map(|p| match p.part {
-                Part::Text { content } => count(&content),
-                Part::Data { data } => count(&data_text(&data)),
-                Part::FileId { .. } => 1000,
-                Part::Binary(b)
-                    if b.kind == BinaryType::Binary && b.media_type.starts_with("video/") =>
-                {
-                    2000
-                }
-                Part::Binary(b) => media(b.kind),
-                Part::Url { kind, .. } => media(kind),
-            })
+            .map(part)
             .fold(0usize, usize::saturating_add)
     };
     Ok(match event {
         Event::ModelRequest(_) => parts(event.inputs()?),
         Event::CompactionSummary(summary) => count(&summary.summary),
         Event::ModelResponse(v) => {
-            let text = v["message"]["content"].as_str().map_or(0, count);
-            let files = v["files"]
-                .as_array()
-                .map_or(0, |f| f.len().saturating_mul(1000));
+            let content = crate::event::output_cost(v, scale, part)?;
             let calls = v["tool_calls"]["calls"]
                 .as_array()
                 .into_iter()
@@ -46,7 +42,7 @@ pub(crate) fn estimate(event: &Event, scale: NonZeroUsize) -> Result<usize, Erro
                     let arguments = c["arguments"].as_str().unwrap_or_default();
                     (name.chars().count() + arguments.chars().count() + 2) / scale
                 });
-            calls.fold(text.saturating_add(files), usize::saturating_add)
+            calls.fold(content, usize::saturating_add)
         }
         Event::ToolResults(v) => {
             let mut total = 0usize;

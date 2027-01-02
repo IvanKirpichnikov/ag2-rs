@@ -294,3 +294,94 @@ async fn rejected_recovery_leaves_the_original_file_byte_for_byte_intact() {
         assert!(visits.0.lock().unwrap().is_empty());
     }
 }
+#[tokio::test]
+async fn malformed_live_batch_keeps_usage_without_side_effects_or_broken_history() {
+    for invalid in [
+        ToolCall::new("lookup", json!([])),
+        ToolCall::new("  ", json!({})),
+        calls()[0].clone(),
+    ] {
+        let response =
+            ModelResponse::calls(vec![calls()[0].clone(), invalid]).with_usage(ag2::UsageDetails {
+                prompt_tokens: Some(6),
+                completion_tokens: Some(1),
+                total_tokens: Some(7),
+                ..Default::default()
+            });
+        let source = [Event::request("test"), Event::response(&response)];
+        assert!(Replay::inspect(&source).is_err());
+        let visits = Visits::default();
+        let model = TestConfig::new([Step::from(response), Step::from("corrected")]);
+        let chat = agent(model.clone(), visits.clone(), false)
+            .conversation()
+            .unwrap();
+        let failure = chat.ask("test").await;
+        assert!(
+            visits.0.lock().unwrap().is_empty(),
+            "malformed batch dispatched a sibling"
+        );
+        assert!(matches!(failure, Err(Error::Provider(_))));
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(
+            chat.usage_report().await.unwrap().total.total_tokens,
+            Some(7)
+        );
+        let replay = Replay::inspect(&chat.history().await.unwrap()).unwrap();
+        assert_eq!(replay.point(), &ReplayPoint::Model);
+        assert_eq!(chat.recover().await.unwrap().body, "corrected");
+        assert_eq!(chat.usage_report().await.unwrap().records.len(), 1);
+    }
+}
+#[tokio::test]
+async fn malformed_output_parts_do_not_poison_a_saved_transcript() {
+    for input in [
+        ag2::Input::image(vec![], "image/png"),
+        ag2::Input::image_url("  "),
+        ag2::Input::file_id("", None),
+    ] {
+        let response = ModelResponse::from_parts([input]);
+        let config = TestConfig::new([Step::from(response), Step::from("fixed")]);
+        let chat = Agent::new("desk", config).conversation().unwrap();
+        assert!(matches!(
+            chat.ask("return media").await,
+            Err(Error::Provider(_))
+        ));
+        assert_eq!(
+            Replay::inspect(&chat.history().await.unwrap())
+                .unwrap()
+                .point(),
+            &ReplayPoint::Model
+        );
+        assert_eq!(chat.recover().await.unwrap().body, "fixed");
+    }
+}
+#[tokio::test]
+async fn approval_survives_failed_admission_before_any_tool_runs() {
+    let calls = calls();
+    let model = TestConfig::new([
+        Step::from(ModelResponse::calls(calls)),
+        Step::from("approved"),
+    ]);
+    let visits = Visits::default();
+    let base = agent(model, visits.clone(), true);
+    let chat = base
+        .clone()
+        .limits(ag2::Limits {
+            tool_calls: Some(1),
+            ..Default::default()
+        })
+        .conversation_with_id("approvals")
+        .unwrap();
+    let Err(Error::ApprovalRequired(pending)) = chat.ask("go").await else {
+        panic!("expected approval")
+    };
+    let before = chat.history().await.unwrap();
+    assert!(matches!(
+        chat.approve(*pending.clone(), true).await,
+        Err(Error::Limit(ag2::Limit::ToolCalls))
+    ));
+    assert_eq!(chat.history().await.unwrap(), before);
+    assert!(visits.0.lock().unwrap().is_empty());
+    assert_eq!(base.approve(*pending, true).await.unwrap().body, "approved");
+    assert_eq!(visits.0.lock().unwrap().len(), 2);
+}

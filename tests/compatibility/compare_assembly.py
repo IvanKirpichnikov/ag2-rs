@@ -12,6 +12,7 @@ from ag2.events import (
     ToolResultsEvent, estimated_tokens,
 )
 from ag2.events._serialization import serialize_value
+from ag2.events.types import MultipartModelMessage
 from ag2.policies import ConversationPolicy, SlidingWindowPolicy, TokenBudgetPolicy
 from ag2.testing import TestConfig, TrackingConfig
 
@@ -46,7 +47,11 @@ async def main():
     for i in range(32):
         long += [ModelRequest([TextInput(f"question {i}")]), ModelResponse(ModelMessage(f"ответ {i}"))]
     media = [ModelRequest([ImageInput(data=b"abc", media_type="image/png"), TextInput("scan")])]
+    # Sizing applies to the combined text, so both fragments together cost one.
+    multipart = ModelResponse(MultipartModelMessage(["abc", "de"]))
+    assert estimated_tokens(multipart) == 1
     cases = [
+        (long + [multipart], 4, 1),
         ([], 1, 1), (long, 12, 8), (long, 64, sum(map(estimated_tokens, long))),
         (active, 1, 1), (active, 8, total), (active, 8, total - 1),
         (history + [ModelRequest([TextInput("next")])], 6, 10),

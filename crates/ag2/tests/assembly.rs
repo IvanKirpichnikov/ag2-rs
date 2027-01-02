@@ -159,6 +159,12 @@ async fn separate_local_and_client_batches_stay_together_with_service_input() ->
         .assemble(&[], &events)
         .await?;
     assert_eq!(tokens.events, [drain]);
+    let model = TestConfig::new(["done"]);
+    let chat = Agent::new("desk", model.clone())
+        .policy(SlidingWindowPolicy::new(1))
+        .conversation()?;
+    chat.resume(events).await?;
+    assert_eq!(model.requests()[0].messages, view.messages()?);
     Ok(())
 }
 
@@ -268,5 +274,38 @@ async fn a_broken_transform_cannot_send_orphan_results_or_change_recovery() -> R
     assert!(config.requests().is_empty());
     assert_eq!(chat.recover().await?.body, "recovered");
     assert_eq!(config.requests()[0].messages, Event::messages(&before)?);
+    Ok(())
+}
+#[tokio::test]
+async fn multipart_size_is_used_by_both_window_and_compaction() -> Result<(), Error> {
+    let mut annotated = Input::text("12345678");
+    annotated
+        .metadata
+        .insert("source".into(), json!("provider"));
+    let event = Event::response(&ModelResponse::from_parts([
+        annotated.clone(),
+        Input::text("abcdefgh"),
+    ]));
+    assert_eq!(
+        Event::response(&ModelResponse::from_parts([annotated])).estimated_tokens()?,
+        2
+    );
+    assert_eq!(event.estimated_tokens()?, 4);
+    let list = [Event::request("1234"), event.clone()];
+    let cut = Assembler::new()
+        .policy(TokenBudgetPolicy::new(4))
+        .assemble(&[], &list)
+        .await?;
+    assert_eq!(cut.events, vec![event]);
+    assert!(CompactTrigger::tokens(4).exceeded(&list)?);
+    let mixed = Event::response(&ModelResponse::from_parts([
+        Input::image_url("https://cdn.example/image.png"),
+        Input::data(json!({"ok":true})),
+        Input::video(vec![1], "video/mp4"),
+    ]));
+    assert_eq!(
+        mixed.estimated_tokens()?,
+        2000 + Event::request(Input::data(json!({"ok":true}))).estimated_tokens()?
+    );
     Ok(())
 }
