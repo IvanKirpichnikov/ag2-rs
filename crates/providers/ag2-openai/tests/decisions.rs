@@ -265,3 +265,48 @@ async fn invalid_schemas_tools_and_unsupported_media_fail_before_http() {
         assert!(matches!(failure, Error::Config(_)), "{failure:?}");
     }
 }
+#[derive(JsonSchema, Deserialize)]
+struct EmbeddedReview {
+    /// Is the request valid?
+    data: bool,
+}
+
+#[tokio::test]
+async fn embedded_in_a_struct_name_does_not_turn_data_into_a_scalar() -> Result<(), Error> {
+    let mock =
+        Server::json(json!({"answers":[{"name":"data","type":"predicate","probability":0.95}]}))
+            .await;
+    let reply = Agent::new("desk", model(&mock))
+        .ask_as::<EmbeddedReview>("check")
+        .await?;
+    assert!(reply.content.data);
+    let questions = mock.finish().await.body["questions"].clone();
+    assert_eq!(questions[0]["name"], "data");
+    assert_eq!(questions[0]["instructions"], "Is the request valid?");
+    assert!(reply.metadata["answers"]["data"].is_object());
+    Ok(())
+}
+
+#[tokio::test]
+async fn imported_scalar_question_survives_dynamic_provider_and_spec_export() -> Result<(), Error> {
+    use ag2_core::{AgentSpec, DynProvider};
+    let spec: AgentSpec = serde_json::from_value(json!({"name":"desk","response_schema":{
+        "description":"Can we refund?","name":"ResponseSchema","json_schema":{
+            "properties":{"data":{"type":"boolean","title":"Data","description":"wrapper instruction"}},
+            "required":["data"],"type":"object"
+        }
+    }}))?;
+    let mock =
+        Server::json(json!({"answers":[{"name":"answer","type":"predicate","probability":0.95}]}))
+            .await;
+    let agent = spec.to_agent(DynProvider::new(model(&mock)), []).unwrap();
+    let reply = agent.ask("check").await?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply.content)?,
+        json!({"data":true})
+    );
+    let questions = mock.finish().await.body["questions"].clone();
+    assert_eq!(questions[0]["instructions"], "Can we refund?");
+    assert_eq!(AgentSpec::from_agent(&agent), spec);
+    Ok(())
+}

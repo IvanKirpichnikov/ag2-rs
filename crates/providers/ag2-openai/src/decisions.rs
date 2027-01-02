@@ -244,28 +244,18 @@ fn answers(set: &DecisionSet, data: &Value, threshold: f64) -> Result<(String, V
 
 #[async_trait]
 impl Provider for OpenAIDecisionsConfig {
+    fn request_schema(&self, spec: &ag2_core::ResponseSchemaSpec) -> Value {
+        decisions::request_schema(spec)
+    }
     fn model_ref(&self) -> Option<ModelRef> {
         Some(ModelRef::new(PROVIDER, &self.0.model))
     }
     async fn complete(
         &self,
-        request: ModelRequest,
+        mut request: ModelRequest,
         _sink: DeltaSink,
     ) -> Result<ModelResponse, Error> {
-        if self.0.streaming || !request.tools.is_empty() {
-            return Err(Error::Config(
-                "OpenAI Decisions requires non-streaming requests without tools".into(),
-            ));
-        }
-        let threshold = self.1.threshold.unwrap_or(0.5);
-        if !(0.0..=1.0).contains(&threshold) {
-            return Err(Error::Config(
-                "boolean threshold must be between 0 and 1".into(),
-            ));
-        }
-        let schema = request.response_schema.ok_or_else(|| {
-            Error::Config("OpenAI Decisions requires a typed response schema".into())
-        })?;
+        let (schema, threshold) = decisions::prepare(&self.0, &mut request, self.1.threshold)?;
         let decisions = DecisionSet::parse(&schema, &self.1.descriptions, 400)?;
         let (prompt, messages) = input(request.messages)?;
         let questions = decisions

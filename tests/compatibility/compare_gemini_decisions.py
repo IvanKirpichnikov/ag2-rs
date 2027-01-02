@@ -13,7 +13,8 @@ from typing import Annotated
 import httpx2
 from ag2 import Agent, ImageInput
 from ag2.config import GeminiDecisionsConfig
-from ag2.response import Question
+from ag2.response import Question, ResponseSchema
+from ag2.spec import AgentSpec
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -37,6 +38,11 @@ class Ticket:
     impact: Annotated[Impact, Question("Who is affected?")]
     receipt: Annotated[bool, Question("Is there a receipt?")]
     queue: Annotated[Queue, Question("Route to?")]
+
+
+@dataclass
+class EmbeddedReview:
+    data: Annotated[bool, Question("Is it valid?")]
 
 
 def fixture(**answers):
@@ -63,14 +69,21 @@ async def ask(schema, data):
             api_key="local", http_client=http, boolean_threshold=0.75,
             question_instructions="Check the attachment.",
         )
-        agent = Agent("desk", prompt="Triage.", config=config, response_schema=schema)
+        if isinstance(schema, AgentSpec):
+            agent = schema.to_agent(config=config)
+        else:
+            agent = Agent("desk", prompt="Triage.", config=config, response_schema=schema)
         reply = await agent.ask(
             "Ticket", "Refund", ImageInput(data=b"hi", media_type="image/png"),
             ImageInput("https://cdn.example/receipt.jpeg"),
         )
         result = await reply.content()
         [request] = requests
-        return dict(request=request, value=asdict(result) if schema is Ticket else result,
+        if isinstance(schema, AgentSpec):
+            result = json.loads(result)
+        elif schema in (Ticket, EmbeddedReview):
+            result = asdict(result)
+        return dict(request=request, value=result,
                     answers=reply.response.metadata, usage=asdict(reply.response.usage))
 
 
@@ -83,19 +96,21 @@ async def main():
                  probabilities={"0": 0.55, "1": 0.0, "2": 0.45})
     fixtures = [fixture(answer=predicate), fixture(answer=choice), fixture(answer=score),
                 fixture(queue=choice, receipt=predicate, impact=dict(score, probabilities={}))]
+    spec = AgentSpec.from_agent(Agent("desk", response_schema=ResponseSchema(bool, description="Can we refund?")))
+    fixtures.extend([fixture(data=predicate), fixture(answer=predicate)])
     expected = [await ask(schema, data)
-                for schema, data in zip([bool, Queue, Impact, Ticket], fixtures, strict=True)]
+                for schema, data in zip([bool, Queue, Impact, Ticket, EmbeddedReview, spec], fixtures, strict=True)]
     assert expected[2]["value"] == 0 and expected[3]["value"]["impact"] == 1
     actual = json.loads(subprocess.check_output([
         "cargo", "run", "--quiet", "--locked", "-p", "ag2-gemini", "--example", "gemini_decisions",
-    ], cwd=ROOT, input=json.dumps(fixtures), text=True))
+    ], cwd=ROOT, input=json.dumps([fixtures, spec.model_dump()]), text=True))
     for got, want in zip(actual, expected, strict=True):
         for key in ["request", "value", "answers"]:
             assert got[key] == want[key], (key, got[key], want[key])
         for key in ["prompt_tokens", "completion_tokens", "cache_read_input_tokens",
                     "thinking_tokens", "total_tokens"]:
             assert got["usage"][key] == want["usage"][key], (key, got["usage"], want["usage"])
-    print("Gemini Decisions: AG2 1.4.5 and Rust agree on media, questions, values, metadata and usage")
+    print("Gemini Decisions: AG2 1.4.5 and Rust agree on six requests, media, answers and usage")
 
 
 if __name__ == "__main__":

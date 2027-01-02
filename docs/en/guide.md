@@ -347,6 +347,8 @@ Use `DynProvider::new` to select a provider at runtime. A custom client implemen
 
 ## OpenAI Decisions
 
+OpenAI Decisions, Gemini Decisions and TypeSafe distinguish a scalar from a named struct with one field called `data`. The struct keeps the question name `data`. A scalar uses `answer`. When importing a scalar from a Python `AgentSpec`, set the question in `response_schema.description`. The JSON wrapper instructions on `data` stay out of the question. Exporting the specification preserves the original schema. Rust reserves the schema title `ag2::Embedded` for newly generated scalar envelopes.
+
 With the `openai` feature, the output type determines the questions sent to `POST /v1/decisions`. This example checks whether a customer is asking for a refund.
 
 ```rust

@@ -268,6 +268,12 @@ impl DeltaSink {
 
 #[async_trait]
 pub trait Provider: Send + Sync + 'static {
+    /// Prepare a model request from the original response contract. Providers
+    /// that interpret descriptions as questions can use the separate AG2
+    /// description without changing the saved schema or the local decoder.
+    fn request_schema(&self, spec: &crate::ResponseSchemaSpec) -> Value {
+        spec.json_schema.clone()
+    }
     /// Remote files are opt-in. Unsupported operations fail before transport.
     fn files(&self) -> crate::FilesApi {
         crate::FilesApi::unsupported(
@@ -300,6 +306,9 @@ impl DynProvider {
 }
 #[async_trait]
 impl Provider for DynProvider {
+    fn request_schema(&self, spec: &crate::ResponseSchemaSpec) -> Value {
+        self.0.request_schema(spec)
+    }
     fn files(&self) -> crate::FilesApi {
         self.0.files()
     }

@@ -244,7 +244,7 @@ impl<D: Send + 'static> Turn<'_, D> {
         } else {
             None
         };
-        let schema = output.json_schema().cloned();
+        let schema = output.spec().map(|spec| cfg.provider.request_schema(spec));
         let (body, parts, metadata) = loop {
             if let Some(batch) = crate::replay::trigger(&events)
                 && let Some((body, metadata, event)) = batch.final_reply()?
@@ -280,7 +280,7 @@ impl<D: Send + 'static> Turn<'_, D> {
                 response_schema: schema.clone(),
                 max_output_tokens: self.context.max_output_tokens,
             };
-            let reservation = budget.reserve((cfg.bound)(&request))?;
+            let reservation = budget.reserve(cfg.provider.token_bound(&request))?;
             let response = cfg
                 .model
                 .clone()

@@ -212,3 +212,42 @@ fn only_public_model_identifiers_are_exported_for_every_http_provider() {
     check!(XAIConfig, "xai");
     check!(ZAIConfig, "zai");
 }
+#[tokio::test]
+async fn the_default_provider_keeps_the_original_wire_schema() {
+    let spec: AgentSpec = serde_json::from_value(json!({"name":"desk","response_schema":{
+        "name":"ResponseSchema","description":"Is this valid?",
+        "json_schema":{"type":"object","properties":{"data":{"type":"boolean","description":"wrapper"}},
+            "required":["data"]}
+    }})).unwrap();
+    let model = TestConfig::new([r#"{"data":true}"#]);
+    let agent = spec.to_agent(DynProvider::new(model.clone()), []).unwrap();
+    assert_eq!(agent.ask("test").await.unwrap().content, r#"{"data":true}"#);
+    assert_eq!(
+        model.requests()[0].response_schema.as_ref(),
+        Some(&spec.response_schema.unwrap().json_schema)
+    );
+}
+
+#[test]
+fn scalar_envelopes_and_named_data_fields_are_distinct() {
+    use ag2::ResponseSchemaSpec;
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Embedded {
+        /// Accepted?
+        data: bool,
+    }
+
+    let scalar = ResponseSchema::<bool>::new();
+    let fields = ResponseSchema::<Embedded>::new();
+    assert!(ResponseSchemaSpec::is_embedded(
+        scalar.json_schema().unwrap()
+    ));
+    assert!(!ResponseSchemaSpec::is_embedded(
+        fields.json_schema().unwrap()
+    ));
+    let mut legacy = scalar.json_schema().unwrap().clone();
+    legacy["title"] = json!("Embedded");
+    assert!(ResponseSchemaSpec::is_embedded(&legacy));
+}

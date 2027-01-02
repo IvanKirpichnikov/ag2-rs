@@ -42,6 +42,27 @@ fn schema_object<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Value, D::Err
     Map::<String, Value>::deserialize(d).map(Value::Object)
 }
 impl ResponseSchemaSpec {
+    pub(crate) const EMBEDDED_TITLE: &'static str = "ag2::Embedded";
+
+    /// The generated envelope for a non-object response, or the untitled
+    /// one-field wire form exported by AG2. A named struct can have a real
+    /// field called `data`, including a struct whose name begins with Embedded.
+    pub fn is_embedded(schema: &Value) -> bool {
+        schema["properties"].as_object().is_some_and(|fields| {
+            fields.len() == 1
+                && fields.contains_key("data")
+                && match schema["title"].as_str() {
+                    None | Some(Self::EMBEDDED_TITLE) => true,
+                    // Older Rust manifests used the unqualified generated name.
+                    Some("Embedded") => {
+                        schema["additionalProperties"] == false
+                            && fields["data"].get("description").is_none()
+                    }
+                    _ => false,
+                }
+        })
+    }
+
     pub(crate) fn generated(json_schema: Value) -> Self {
         Self {
             name: json_schema

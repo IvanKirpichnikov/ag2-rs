@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 mod questions;
 use ag2_core::{BinaryType, DeltaSink, Error, ModelRequest, ModelResponse, Part, Provider, Role};
-use ag2_http::provider_config;
+use ag2_http::{decisions, provider_config};
 use async_trait::async_trait;
 use questions::Questions;
 use schemars::JsonSchema;
@@ -103,6 +103,9 @@ fn state(request: ModelRequest) -> Result<(String, Value, Value), Error> {
 
 #[async_trait]
 impl Provider for TypeSafeConfig {
+    fn request_schema(&self, spec: &ag2_core::ResponseSchemaSpec) -> Value {
+        decisions::request_schema(spec)
+    }
     fn model_ref(&self) -> Option<ag2_core::ModelRef> {
         Some(ag2_core::ModelRef::new("typesafe", &self.0.model))
     }
@@ -112,21 +115,7 @@ impl Provider for TypeSafeConfig {
         mut request: ModelRequest,
         _sink: DeltaSink,
     ) -> Result<ModelResponse, Error> {
-        if self.0.streaming || !request.tools.is_empty() {
-            return Err(Error::Config(
-                "TypeSafe supports non-streaming decisions without tools".into(),
-            ));
-        }
-        let threshold = self.1.threshold.unwrap_or(0.5);
-        if !(0.0..=1.0).contains(&threshold) {
-            return Err(Error::Config(
-                "boolean threshold must be between 0 and 1".into(),
-            ));
-        }
-        let schema = request
-            .response_schema
-            .take()
-            .ok_or_else(|| Error::Config("TypeSafe requires a typed decision schema".into()))?;
+        let (schema, threshold) = decisions::prepare(&self.0, &mut request, self.1.threshold)?;
         let (prompt, state, assets) = state(request)?;
         let images = assets != json!({});
         let questions = Questions::from_schema(&schema, &prompt, &self.1.criteria, images)?;

@@ -1,6 +1,7 @@
 //! Interpret the JSON schema produced by `Agent::response_schema` as a set
 //! of required, flat decisions. Only local references are resolved.
-use ag2_core::Error;
+use ag2_core::{Error, ResponseSchemaSpec};
+use ag2_http::decisions::resolve;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -33,22 +34,6 @@ fn unsupported() -> Error {
 
 fn invalid_answer() -> Error {
     Error::Provider("TypeSafe: missing or invalid decision answer".into())
-}
-
-fn resolve<'a>(root: &'a Value, mut node: &'a Value) -> Result<&'a Value, Error> {
-    for _ in 0..16 {
-        match node["$ref"].as_str() {
-            None => return Ok(node),
-            Some(reference) => {
-                let path = reference
-                    .strip_prefix('#')
-                    .filter(|s| s.starts_with('/'))
-                    .ok_or_else(unsupported)?;
-                node = root.pointer(path).ok_or_else(unsupported)?;
-            }
-        }
-    }
-    Err(unsupported())
 }
 
 fn is_box(root: &Value) -> bool {
@@ -101,7 +86,7 @@ impl Questions {
                 "criteria apply to one TypeSafe question".into(),
             ));
         }
-        let embedded = fields.len() == 1 && fields.contains_key("data");
+        let embedded = ResponseSchemaSpec::is_embedded(root);
         let mut items = Vec::new();
         for (field, node) in fields {
             let name = if embedded { "answer" } else { field };

@@ -73,7 +73,6 @@ pub struct ModelCall {
     pub stream: DeltaSink,
 }
 pub type ModelService = BoxCloneSyncService<ModelCall, ModelResponse, Error>;
-type Bound = Arc<dyn Fn(&ModelRequest) -> Option<u64> + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct Config {
     pub name: String,
@@ -81,7 +80,7 @@ pub(crate) struct Config {
     pub tool_order: Vec<String>,
     pub capability: Option<String>,
     pub model: ModelService,
-    pub bound: Bound,
+    pub provider: Arc<dyn Provider>,
     pub tools: BTreeMap<String, RegisteredTool>,
     pub client_tools: BTreeMap<String, ToolSchema>,
     pub history: Arc<dyn History>,
@@ -162,7 +161,6 @@ impl<P: Provider> Agent<String, P> {
     pub fn new(name: impl Into<String>, provider: P) -> Self {
         let provider = Arc::new(provider);
         let client = provider.clone();
-        let meter = provider.clone();
         let config = Config {
             name: name.into(),
             prompt: Vec::new(),
@@ -172,7 +170,7 @@ impl<P: Provider> Agent<String, P> {
                 let client = client.clone();
                 async move { client.complete(call.request, call.stream).await }
             })),
-            bound: Arc::new(move |req| meter.token_bound(req)),
+            provider: provider.clone(),
             history: Arc::new(MemoryHistory::default()),
             bus: Arc::new(MemoryEventBus::default()),
             private_bus: true,

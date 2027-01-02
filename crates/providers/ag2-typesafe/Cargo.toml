@@ -8,7 +8,7 @@ license.workspace = true
 
 [dependencies]
 ag2-core.workspace = true
-ag2-http = { path = "../ag2-http", version = "=0.1.0" }
+ag2-http = { path = "../ag2-http", version = "=0.1.0", features = ["decisions"] }
 async-trait.workspace = true
 schemars.workspace = true
 serde.workspace = true

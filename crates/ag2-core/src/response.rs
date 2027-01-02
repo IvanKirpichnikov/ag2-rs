@@ -262,7 +262,9 @@ fn response_schema<O: Output>() -> Option<Value> {
     struct Embedded<T> {
         data: T,
     }
-    Some(schema::<Embedded<O>>())
+    let mut wrapper = schema::<Embedded<O>>();
+    wrapper["title"] = ResponseSchemaSpec::EMBEDDED_TITLE.into();
+    Some(wrapper)
 }
 fn decode<O: Output>(body: &str) -> Result<O, serde_json::Error> {
     if TypeId::of::<O>() == TypeId::of::<String>() {

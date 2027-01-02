@@ -1,5 +1,5 @@
 //! Check typed Gemini decisions against fixture responses supplied on stdin.
-use ag2_core::{Agent, Error, Input, Output};
+use ag2_core::{Agent, AgentSpec, Error, Input, Output};
 use ag2_gemini::GeminiDecisionsConfig;
 use ag2_http::testing::Server;
 use schemars::JsonSchema;
@@ -37,7 +37,25 @@ struct Ticket {
     queue: Queue,
 }
 
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct EmbeddedReview {
+    /// Is it valid?
+    data: bool,
+}
+
 async fn ask<T: Output + Serialize>(fixture: Value) -> Result<Value, Error> {
+    run(fixture, |model| {
+        Agent::new("desk", model)
+            .prompt("Triage.")
+            .response_schema::<T>()
+    })
+    .await
+}
+
+async fn run<T: Output + Serialize>(
+    fixture: Value,
+    build: impl FnOnce(GeminiDecisionsConfig) -> Agent<T, GeminiDecisionsConfig>,
+) -> Result<Value, Error> {
     let mock = Server::json(fixture).await;
     let model = GeminiDecisionsConfig::default()
         .http_client(Server::client())
@@ -45,9 +63,9 @@ async fn ask<T: Output + Serialize>(fixture: Value) -> Result<Value, Error> {
         .api_key("local")
         .boolean_threshold(0.75)
         .question_instructions("Check the attachment.");
-    let agent = Agent::new("desk", model).prompt("Triage.");
+    let agent = build(model);
     let reply = agent
-        .ask_as::<T>([
+        .ask([
             Input::text("Ticket"),
             Input::text("Refund"),
             Input::image(b"hi".to_vec(), "image/png"),
@@ -64,12 +82,17 @@ async fn ask<T: Output + Serialize>(fixture: Value) -> Result<Value, Error> {
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
-    let [predicate, choice, score, ticket]: [Value; 4] = serde_json::from_reader(std::io::stdin())?;
+    let ([predicate, choice, score, ticket, review, scalar], spec): ([Value; 6], AgentSpec) =
+        serde_json::from_reader(std::io::stdin())?;
+    let mut imported = run(scalar, |model| spec.to_agent(model, []).unwrap()).await?;
+    imported["value"] = serde_json::from_str(imported["value"].as_str().unwrap())?;
     let out = [
         ask::<bool>(predicate).await?,
         ask::<Queue>(choice).await?,
         ask::<Impact>(score).await?,
         ask::<Ticket>(ticket).await?,
+        ask::<EmbeddedReview>(review).await?,
+        imported,
     ];
     println!("{}", json!(out));
     Ok(())

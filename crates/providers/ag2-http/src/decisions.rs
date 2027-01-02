@@ -1,6 +1,7 @@
 //! Shared interpretation of a required flat response schema as AG2 questions.
 //! Providers own the wire format, supported inputs and score selection.
-use ag2_core::Error;
+use crate::Settings;
+use ag2_core::{Error, ModelRequest, ResponseSchemaSpec};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
@@ -34,7 +35,57 @@ fn invalid() -> Error {
     Error::Config("decisions require bool, a number constrained to 0..1, a string enum, consecutive integer levels from zero or a flat struct of documented required fields".into())
 }
 
-fn resolve<'a>(schema: &'a Value, mut node: &'a Value) -> Result<&'a Value, Error> {
+/// Keep the request independent of the stored AgentSpec. In an AG2 scalar
+/// envelope, the data property's description describes the encoding. The
+/// question belongs to the enclosing response contract.
+pub fn request_schema(spec: &ResponseSchemaSpec) -> Value {
+    let mut schema = spec.json_schema.clone();
+    let description = spec.description.as_deref().filter(|s| !s.trim().is_empty());
+    if ResponseSchemaSpec::is_embedded(&schema) {
+        if let Some(data) = schema["properties"]["data"].as_object_mut() {
+            data.remove("description");
+            if let Some(question) = description {
+                data.insert("description".into(), json!(question));
+            }
+        }
+    } else if schema.get("properties").is_none()
+        && let Some(question) = description
+        && let Some(root) = schema.as_object_mut()
+    {
+        root.insert("description".into(), json!(question));
+    }
+    schema
+}
+
+/// Common admission checks for the three non-streaming decision APIs.
+pub fn prepare(
+    config: &Settings,
+    request: &mut ModelRequest,
+    threshold: Option<f64>,
+) -> Result<(Value, f64), Error> {
+    if config.streaming || !request.tools.is_empty() {
+        return Err(Error::Config(format!(
+            "{} requires non-streaming requests without tools",
+            config.provider
+        )));
+    }
+    let threshold = threshold.unwrap_or(0.5);
+    if !(0.0..=1.0).contains(&threshold) {
+        return Err(Error::Config(
+            "boolean threshold must be between 0 and 1".into(),
+        ));
+    }
+    let schema = request.response_schema.take().ok_or_else(|| {
+        Error::Config(format!(
+            "{} requires a typed response schema",
+            config.provider
+        ))
+    })?;
+    Ok((schema, threshold))
+}
+
+/// Resolve bounded, local references without retrieving any other document.
+pub fn resolve<'a>(schema: &'a Value, mut node: &'a Value) -> Result<&'a Value, Error> {
     for _ in 0..16 {
         let Some(reference) = node.get("$ref") else {
             return Ok(node);
@@ -78,13 +129,7 @@ impl DecisionSet {
                 "a decision request supports at most {limit} questions"
             )));
         }
-        // The generated scalar envelope has a title distinct from a user's
-        // one-field struct. Also accept unlabelled AG2 wire envelopes.
-        let embedded = fields.len() == 1
-            && fields.contains_key("data")
-            && root["title"]
-                .as_str()
-                .is_none_or(|t| t.starts_with("Embedded"));
+        let embedded = ResponseSchemaSpec::is_embedded(root);
         if !embedded && !descriptions.is_empty() {
             return Err(Error::Config(
                 "option descriptions require a scalar decision schema".into(),
