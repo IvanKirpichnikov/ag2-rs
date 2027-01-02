@@ -8,6 +8,7 @@ use futures::{
     io::{AsyncBufReadExt, BufReader},
 };
 pub use reqwest::Client;
+pub mod builtin;
 #[cfg(feature = "chat")]
 pub mod chat;
 #[cfg(feature = "decisions")]
@@ -108,6 +109,7 @@ pub struct Settings {
     pub timeout: Option<Duration>,
     pub extra_body: Value,
     pub client: Option<Client>,
+    builtins: Vec<builtin::Entry>,
 }
 
 impl Settings {
@@ -123,6 +125,7 @@ impl Settings {
             max_output_tokens: None,
             timeout: None,
             extra_body: json!({}),
+            builtins: Vec::new(),
             // A cross-host redirect must not forward a custom API key header.
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -183,7 +186,9 @@ impl Settings {
             .extra_body
             .as_object()
             .ok_or_else(|| self.error("extra_body must be a JSON object"))?;
+        let included = body["include"].clone();
         merge(&mut body, fields);
+        self.merge_includes(&mut body, &included)?;
         let mut builder = client
             .post(format!("{}/{path}", self.base_url.trim_end_matches('/')))
             .json(&body);

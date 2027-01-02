@@ -51,6 +51,8 @@ fn describe_schema(body: &mut Value, schema: Value) -> Result<(), Error> {
 
 #[async_trait]
 impl Provider for ZAIConfig {
+    ag2_http::builtin_tools!(builtin);
+
     fn files(&self) -> ag2_core::FilesApi {
         ag2_http::files::Protocol::Zai.files(&self.0)
     }
@@ -72,4 +74,33 @@ impl Provider for ZAIConfig {
         }
         chat::send(&self.0, "ZAI_API_KEY", "zai", body, sink).await
     }
+}
+fn builtin(tool: ag2_core::builtin::BuiltinTool) -> Result<ag2_http::builtin::Declaration, Error> {
+    use ag2_core::builtin::BuiltinTool;
+    use ag2_http::builtin::{Declaration, check, fields, unsupported};
+    Ok(match tool {
+        BuiltinTool::WebSearch(w) => {
+            check(
+                w.version.is_none()
+                    && w.max_uses.is_none()
+                    && w.user_location.is_none()
+                    && w.allowed_domains.is_empty()
+                    && w.blocked_domains.is_empty(),
+                "Z.ai only accepts search context size",
+            )?;
+            Declaration::new(
+                json!({"type":"web_search","web_search":fields(json!({"enable":true,"search_engine":"search-prime","content_size":w.search_context_size}))}),
+            )
+        }
+        BuiltinTool::Retrieval(r) => {
+            check(
+                !r.knowledge_id.trim().is_empty(),
+                "missing Z.ai knowledge ID",
+            )?;
+            Declaration::new(
+                json!({"type":"retrieval","retrieval":fields(json!({"knowledge_id":r.knowledge_id,"prompt_template":r.prompt_template}))}),
+            )
+        }
+        _ => return Err(unsupported("zai", &tool)),
+    })
 }

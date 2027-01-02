@@ -116,6 +116,7 @@ pub(super) enum Item {
     Image(Option<Input>),
     Function(Function),
     Reasoning(Value),
+    Hosted(String, Value),
     Other(String),
 }
 
@@ -126,6 +127,10 @@ impl Item {
             "image_generation_call" => Self::Image(None),
             "function_call" => Self::Function(Function::default()),
             "reasoning" => Self::Reasoning(Value::Null),
+            "web_search_call" | "x_search_call" | "file_search_call" | "mcp_call"
+            | "mcp_list_tools" | "tool_search_call" | "tool_search_output" => {
+                Self::Hosted(kind.into(), Value::Null)
+            }
             other => Self::Other(other.into()),
         }
     }
@@ -136,7 +141,7 @@ impl Item {
             Self::Image(_) => "image_generation_call",
             Self::Function(_) => "function_call",
             Self::Reasoning(_) => "reasoning",
-            Self::Other(name) => name,
+            Self::Other(name) | Self::Hosted(name, _) => name,
         }
     }
 }

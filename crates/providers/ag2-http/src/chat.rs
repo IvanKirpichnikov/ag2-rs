@@ -97,6 +97,7 @@ pub fn body(
         messages.push(item);
     }
     body["messages"] = Value::Array(messages);
+    config.apply_builtins(&mut body, &request.tools)?;
     Ok(body)
 }
 
@@ -139,6 +140,41 @@ impl<'a> Decoder<'a> {
     }
 
     pub async fn push(&mut self, event: &Value) -> Result<(), Error> {
+        if self.out.metadata["provider"] == "zai"
+            && let Some(sources) = event["web_search"].as_array()
+        {
+            if !sources.is_empty() {
+                let mut r = crate::builtin::record(&event["id"], "web_search", json!({}));
+                for source in sources {
+                    if let Some(link) = source["link"].as_str().filter(|s| !s.is_empty()) {
+                        let mut part = Input::url(ag2_core::BinaryType::Binary, link);
+                        part.metadata = crate::builtin::select(
+                            source,
+                            &["title", "refer", "media", "publish_date"],
+                        );
+                        r.result.parts.push(part);
+                    }
+                    crate::builtin::text(&mut r, &source["content"]);
+                }
+                if let Some(prev) = self
+                    .out
+                    .builtin_results
+                    .iter_mut()
+                    .find(|r| r.name == "web_search")
+                {
+                    for input in r.result.parts {
+                        if !prev.result.parts.contains(&input) {
+                            prev.result.parts.push(input);
+                        }
+                    }
+                } else {
+                    self.out.builtin_results.push(r);
+                }
+            }
+            if event["choices"].is_null() {
+                return Ok(());
+            }
+        }
         let choices = event["choices"]
             .as_array()
             .ok_or_else(|| self.config.error("missing choices"))?;
@@ -229,6 +265,13 @@ impl<'a> Decoder<'a> {
             if body.get("url").is_some() {
                 let mut part = output::image(&body, self.config)?;
                 part.metadata.insert("tool_call_id".into(), json!(id));
+                let mut action = ag2_core::builtin::BuiltinResult::new(
+                    id,
+                    "image_generation",
+                    crate::builtin::arguments(&json!(call.arguments)),
+                );
+                action.result.parts.push(part.clone());
+                self.out.builtin_results.push(action);
                 append_part(&mut self.out, &self.sink, part, self.config.streaming).await?;
             } else if matches!(call.name.as_str(), "generate_image" | "image_generation") {
                 return Err(self.config.error("missing image in generation result"));
@@ -327,7 +370,14 @@ impl<'a> Decoder<'a> {
             .calls
             .into_values()
             .filter(|call| !self.served.contains(&call.id))
-            .map(|call| tool_call(&call.id, &call.name, Value::String(call.arguments)))
+            .map(|call| {
+                if self.config.has_builtin(&call.name)
+                    || self.config.has_builtin("image_generation") && call.name == "generate_image"
+                {
+                    return Err(self.config.error("missing server tool result"));
+                }
+                tool_call(&call.id, &call.name, Value::String(call.arguments))
+            })
             .collect::<Result<_, _>>()?;
         Ok(self.out)
     }

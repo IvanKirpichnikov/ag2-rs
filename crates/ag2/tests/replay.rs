@@ -385,3 +385,36 @@ async fn approval_survives_failed_admission_before_any_tool_runs() {
     assert_eq!(base.approve(*pending, true).await.unwrap().body, "approved");
     assert_eq!(visits.0.lock().unwrap().len(), 2);
 }
+#[tokio::test]
+async fn incomplete_server_action_never_reaches_history_or_local_dispatch() {
+    use ag2::builtin::BuiltinResult;
+    let action = BuiltinResult::new("remote", "lookup", json!({"key":"unexpected"}));
+    let mut broken = action.clone();
+    broken.result.parts.push(ag2::Input::file_id("", None));
+    for results in [
+        vec![broken],
+        vec![action.clone(), action.clone()],
+        vec![BuiltinResult::new("", "lookup", json!({}))],
+    ] {
+        let response = ModelResponse {
+            builtin_results: results,
+            ..ModelResponse::calls(calls())
+        };
+        let visits = Visits::default();
+        let model = TestConfig::new([Step::from(response), Step::from("fixed")]);
+        let chat = agent(model, visits.clone(), false).conversation().unwrap();
+        assert!(matches!(chat.ask("go").await, Err(Error::Provider(_))));
+        assert!(visits.0.lock().unwrap().is_empty());
+        let history = chat.history().await.unwrap();
+        assert!(
+            !history
+                .iter()
+                .any(|e| matches!(e, Event::Observation(o) if o.builtin_result().is_some()))
+        );
+        assert_eq!(
+            Replay::inspect(&history).unwrap().point(),
+            &ReplayPoint::Model
+        );
+        assert_eq!(chat.recover().await.unwrap().body, "fixed");
+    }
+}

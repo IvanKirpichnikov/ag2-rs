@@ -54,6 +54,8 @@ impl Provider for OpenAICompletionsConfig {
 
 #[async_trait]
 impl Provider for OpenAIResponsesConfig {
+    ag2_http::builtin_tools!(ag2_http::responses::openai);
+
     fn files(&self) -> ag2_core::FilesApi {
         ag2_http::files::Protocol::OpenAI.files(&self.0)
     }

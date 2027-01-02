@@ -64,11 +64,64 @@ impl std::fmt::Debug for MaintenanceInfo {
     }
 }
 
+/// Provider-executed call with lossless AG2 event fields.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuiltinCallInfo {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+    #[serde(flatten)]
+    pub fields: Map<String, Value>,
+}
+impl std::fmt::Debug for BuiltinCallInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuiltinCallInfo")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Provider-executed result with lossless AG2 event fields.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuiltinResultInfo {
+    pub parent_id: String,
+    pub result: Value,
+    #[serde(flatten)]
+    pub fields: Map<String, Value>,
+}
+impl std::fmt::Debug for BuiltinResultInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuiltinResultInfo")
+            .field("id", &self.parent_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Model-run, maintenance and delegation observations in AG2 1.4.5.
 /// Archive fields may contain private Python exception messages.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "__event__")]
 pub enum Observation {
+    #[serde(rename = "ag2.events.tool_events.BuiltinToolCallEvent")]
+    BuiltinToolCall(BuiltinCallInfo),
+    #[serde(rename = "ag2.events.tool_events.BuiltinToolResultEvent")]
+    BuiltinToolResult(BuiltinResultInfo),
+    #[serde(rename = "ag2.config.openai.events.OpenAIServerToolCallEvent")]
+    OpenAIServerToolCall(BuiltinCallInfo),
+    #[serde(rename = "ag2.config.openai.events.OpenAIServerToolResultEvent")]
+    OpenAIServerToolResult(BuiltinResultInfo),
+    #[serde(rename = "ag2.config.gemini.events.GeminiServerToolCallEvent")]
+    GeminiServerToolCall(BuiltinCallInfo),
+    #[serde(rename = "ag2.config.gemini.events.GeminiServerToolResultEvent")]
+    GeminiServerToolResult(BuiltinResultInfo),
+    #[serde(rename = "ag2.config.anthropic.events.AnthropicServerToolCallEvent")]
+    AnthropicServerToolCall(BuiltinCallInfo),
+    #[serde(rename = "ag2.config.anthropic.events.AnthropicServerToolResultEvent")]
+    AnthropicServerToolResult(BuiltinResultInfo),
+    #[serde(rename = "ag2.config.anthropic.events.AnthropicServerToolCallObservation")]
+    AnthropicServerToolCallObservation(BuiltinCallInfo),
+    #[serde(rename = "ag2.config.anthropic.events.AnthropicServerToolResultObservation")]
+    AnthropicServerToolResultObservation(BuiltinResultInfo),
     #[serde(rename = "ag2.events.lifecycle.ObserverStarted")]
     ObserverStarted {
         name: String,
@@ -128,6 +181,20 @@ pub enum Observation {
         #[serde(flatten)]
         fields: Map<String, Value>,
     },
+}
+
+impl Observation {
+    /// Read a server result without interpreting it as local work.
+    pub fn builtin_result(&self) -> Option<&BuiltinResultInfo> {
+        match self {
+            Self::BuiltinToolResult(info)
+            | Self::OpenAIServerToolResult(info)
+            | Self::GeminiServerToolResult(info)
+            | Self::AnthropicServerToolResult(info)
+            | Self::AnthropicServerToolResultObservation(info) => Some(info),
+            _ => None,
+        }
+    }
 }
 
 impl From<Observation> for Event {

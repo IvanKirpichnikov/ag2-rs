@@ -245,6 +245,7 @@ impl<D: Send + 'static> Turn<'_, D> {
             None
         };
         let schema = output.spec().map(|spec| cfg.provider.request_schema(spec));
+        let mut builtin_results = Vec::new();
         let (body, parts, metadata) = loop {
             if let Some(batch) = crate::replay::trigger(&events)
                 && let Some((body, metadata, event)) = batch.final_reply()?
@@ -292,8 +293,15 @@ impl<D: Send + 'static> Turn<'_, D> {
             reservation.finish(&response, "model_call").await?;
             response.validate_output()?;
             let mut event = Event::response(&response);
+            let mut records: Vec<_> = response
+                .builtin_results
+                .iter()
+                .flat_map(Event::builtin)
+                .collect();
+            builtin_results.extend(response.builtin_results);
             if response.tool_calls.is_empty() {
-                self.record(&mut events, vec![event]).await?;
+                records.push(event);
+                self.record(&mut events, records).await?;
                 let parts = if response.parts.is_empty() && !response.content.is_empty() {
                     vec![Input::text(&response.content)]
                 } else {
@@ -304,8 +312,8 @@ impl<D: Send + 'static> Turn<'_, D> {
             round.bind(&mut event, &response.tool_calls);
             let calls = ToolBatch::from_provider(response.tool_calls)?;
             let previous = events.len();
-            self.record(&mut events, event.with_announcements()?)
-                .await?;
+            records.extend(event.with_announcements()?);
+            self.record(&mut events, records).await?;
             self.batch(
                 &mut events,
                 &round,
@@ -327,6 +335,7 @@ impl<D: Send + 'static> Turn<'_, D> {
             body,
             parts,
             metadata,
+            builtin_results,
             variables: self.context.variables.clone(),
             usage: Usage::default(),
             usage_report: UsageReport::default(),

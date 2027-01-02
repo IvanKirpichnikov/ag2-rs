@@ -16,6 +16,8 @@ use ag2_core::{BinaryType as Kind, Part, Role};
 
 #[async_trait]
 impl Provider for XAIConfig {
+    ag2_http::builtin_tools!(ag2_http::responses::xai);
+
     fn files(&self) -> ag2_core::FilesApi {
         ag2_http::files::Protocol::Xai.files(&self.0)
     }
@@ -29,13 +31,13 @@ impl Provider for XAIConfig {
         request: ModelRequest,
         sink: DeltaSink,
     ) -> Result<ModelResponse, Error> {
-        // File references use the Responses endpoint. Preserve the existing
-        // chat transport for text and image conversations.
-        if request
-            .messages
-            .iter()
-            .flat_map(|m| &m.parts)
-            .any(|p| matches!(p.part, Part::FileId { .. }))
+        // Only the Responses endpoint supports hosted tools and file IDs.
+        if self.0.has_builtins()
+            || request
+                .messages
+                .iter()
+                .flat_map(|m| &m.parts)
+                .any(|p| matches!(p.part, Part::FileId { .. }))
         {
             return ag2_http::responses::complete(&self.0, request, sink, "XAI_API_KEY", "xai")
                 .await;

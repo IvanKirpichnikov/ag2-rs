@@ -796,6 +796,8 @@ pub struct AgentReply<O = String, D = O> {
     pub content: O,
     /// The final output in model order. Pass to ask directly to reuse as a prompt.
     pub parts: Vec<Input>,
+    /// Provider actions from all model responses in this run, in order.
+    pub builtin_results: Vec<crate::builtin::BuiltinResult>,
     /// Metadata from the final model response or the tool that finished the turn.
     pub metadata: Value,
     pub usage: Usage,

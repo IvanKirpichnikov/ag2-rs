@@ -43,6 +43,8 @@ fn media(input: &Input) -> Result<Value, Error> {
 
 #[async_trait]
 impl Provider for MistralConfig {
+    ag2_http::builtin_tools!(builtin);
+
     fn files(&self) -> ag2_core::FilesApi {
         ag2_http::files::Protocol::Mistral.files(&self.0)
     }
@@ -65,4 +67,21 @@ impl Provider for MistralConfig {
         }
         chat::send(&self.0, "MISTRAL_API_KEY", "mistral", body, sink).await
     }
+}
+fn builtin(tool: ag2_core::builtin::BuiltinTool) -> Result<ag2_http::builtin::Declaration, Error> {
+    use ag2_core::builtin::BuiltinTool;
+    use ag2_http::builtin::{Declaration, check, unsupported};
+    Ok(match tool {
+        BuiltinTool::ImageGeneration(i) => {
+            check(
+                i == ag2_core::builtin::ImageGenerationTool::default(),
+                "Mistral image generation takes no options",
+            )?;
+            Declaration {
+                alias: Some("generate_image"),
+                ..Declaration::new(json!({"type":"image_generation"}))
+            }
+        }
+        _ => return Err(unsupported("mistral", &tool)),
+    })
 }

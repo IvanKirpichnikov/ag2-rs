@@ -317,6 +317,44 @@ AG2 1.4.5 хранит текст в `MultipartModelMessage` и байты в `f
 
 Запустите [пример](../../crates/ag2/examples/media.rs) командой `cargo run -p ag2 --example media`. Он проверяет один ответ в обычном и потоковом режимах, чтение истории и следующий ход без API-ключа.
 
+## Встроенные инструменты провайдеров
+
+Подключите нужные пакеты через флаги, например `openai`. Добавьте инструмент к конфигурации модели до создания агента или `DynProvider`. Объявления действуют при каждом вызове этой конфигурации, включая повторные раунды.
+
+```rust
+use ag2::{Agent, Error, Provider, builtin::WebSearchTool, config::OpenAIResponsesConfig};
+
+async fn sources(model: &str) -> Result<(), Error> {
+    let provider = OpenAIResponsesConfig::new(model).builtin(WebSearchTool {
+        allowed_domains: vec!["docs.rs".into()],
+        ..Default::default()
+    })?;
+    let reply = Agent::new("desk", provider).ask("Find the Tokio docs").await?;
+    for action in reply.builtin_results {
+        println!("{} ({}): {} parts", action.name, action.id, action.result.parts.len());
+    }
+    Ok(())
+}
+```
+
+Матрица описывает возможности адаптеров по [AG2 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2/tools/builtin). Доступность зависит и от версии модели, аккаунта и региона.
+
+| API | `ag2::builtin` | Параметры и результат |
+| --- | --- | --- |
+| [OpenAI Responses](https://developers.openai.com/api/docs/guides/tools-web-search) | `WebSearchTool`, `FileSearchTool::OpenAI`, `ImageGenerationTool`, `McpServerTool`, `ToolSearchTool` | Разрешённые домены и URL. [Векторные хранилища](https://developers.openai.com/api/docs/guides/tools-file-search) возвращают текст и баллы при `include_results`. [Изображение](https://developers.openai.com/api/docs/guides/tools-image-generation) находится в `parts` того же ответа по индексу `output_part`. |
+| [Anthropic Messages](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector) | `WebSearchTool`, `WebFetchTool`, `McpServerTool`, `ToolSearchTool` | Лимит использований, списки доменов, ссылки, текст или PDF. `use_cache` с версии 20260309, `response_inclusion` с 20260318. Для MCP можно ограничить имена функций или заблокировать их. |
+| [Gemini](https://ai.google.dev/gemini-api/docs/file-search) | `WebSearchTool`, `WebFetchTool`, `GoogleMapsTool`, `FileSearchTool::Gemini` | [URL Context](https://ai.google.dev/gemini-api/docs/url-context) без настроек, координаты и виджет карт. Поиск по `store_names` с фильтром и номерами страниц подключается отдельно от других встроенных инструментов. |
+| [Vertex AI](https://cloud.google.com/vertex-ai/generative-ai/docs/grounding/grounding-with-google-maps) | `WebSearchTool`, `WebFetchTool`, `GoogleMapsTool` | Можно исключить домены из поиска. В результатах есть ссылки, названия и идентификаторы мест. |
+| [xAI Responses](https://docs.grok.com/developers/tools/web-search) | `WebSearchTool`, `XSearchTool`, `McpServerTool` | До пяти доменов или до 20 [аккаунтов X](https://docs.grok.com/developers/tools/x-search) без @, даты, ссылки и цитаты. |
+| [Z.ai](https://docs.z.ai/api-reference/llm/chat-completion) | `WebSearchTool`, `RetrievalTool` | Размер контекста и ссылки из `web_search`. Для базы `knowledge_id` сервис может вернуть только текст ответа. |
+| [Mistral Chat](https://github.com/ag2ai/ag2/blob/v1.4.5/ag2/config/mistral/mistral_client.py) | `ImageGenerationTool` | Без параметров. Клиент возвращает URL изображения, загрузку контролирует приложение. |
+
+Остальные конфигурации, в том числе OpenAI Chat Completions и Decisions, отклоняют `.builtin(...)`. До HTTP проверяются тип инструмента, сочетания параметров, конфликт с `extra_body` и ссылки на функции текущего раунда. Для [поиска инструментов](https://developers.openai.com/api/docs/guides/tools-tool-search) перечислите имена зарегистрированных функций в `ToolSearchTool.defer`. Поиск выполняет сервис, выбранная функция по-прежнему проходит локальные проверки и подтверждение.
+
+Подключайте только доверенный HTTPS-сервер [удалённого MCP](https://developers.openai.com/api/docs/guides/tools-connectors-mcp). Провайдер получает учётные данные и может вызвать инструмент без локального подтверждения. Для OpenAI используется `require_approval: never`. Задайте непустой `allowed_tools`, если нужно ограничить доступ. По умолчанию разрешены все функции сервера. Локальный лимит вызовов инструментов на действия провайдера не распространяется.
+
+Список `builtin_results` содержит наблюдаемые действия одного ответа в `ModelResponse` или всех раундов запуска в `AgentReply`. В истории это пары событий вызова и результата. При восстановлении они не запускают локальные функции. Содержимое ответов, аргументы и прочитанные документы могут быть конфиденциальными. [Проверки на локальном HTTP](../../crates/ag2/tests/builtin.rs) и [сравнение с Python](../../tests/compatibility/compare_builtins.py) не требуют платных ключей.
+
 ## Провайдеры
 
 Передайте имя модели в конструктор, например `OllamaConfig::new("my-model")`. Конфигурации доступны в `ag2::config`. Для собственного HTTP-сервера используйте `.base_url(...)`, для потока текста — `.streaming(true)`. Указывайте только доверенные адреса, поскольку клиент передаёт серверу ключ и сообщения диалога.

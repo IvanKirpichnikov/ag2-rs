@@ -317,6 +317,44 @@ AG2 1.4.5 stores text in `MultipartModelMessage` and bytes in `files`. The `mess
 
 Run [the example](../../crates/ag2/examples/media.rs) with `cargo run -p ag2 --example media`. It checks the same reply in buffered and streaming modes, reads the archive and sends the next turn without API credentials.
 
+## Provider built-in tools
+
+Enable the provider feature, for example `openai`. Register the tool on the concrete configuration before creating an agent or a `DynProvider`. Each call using this configuration carries the declarations, including subsequent rounds.
+
+```rust
+use ag2::{Agent, Error, Provider, builtin::WebSearchTool, config::OpenAIResponsesConfig};
+
+async fn sources(model: &str) -> Result<(), Error> {
+    let provider = OpenAIResponsesConfig::new(model).builtin(WebSearchTool {
+        allowed_domains: vec!["docs.rs".into()],
+        ..Default::default()
+    })?;
+    let reply = Agent::new("desk", provider).ask("Find the Tokio docs").await?;
+    for action in reply.builtin_results {
+        println!("{} ({}): {} parts", action.name, action.id, action.result.parts.len());
+    }
+    Ok(())
+}
+```
+
+The table covers adapter support based on [AG2 1.4.5](https://github.com/ag2ai/ag2/tree/v1.4.5/ag2/tools/builtin). Availability also depends on the selected model, account and region.
+
+| API | `ag2::builtin` | Options and result |
+| --- | --- | --- |
+| [OpenAI Responses](https://developers.openai.com/api/docs/guides/tools-web-search) | `WebSearchTool`, `FileSearchTool::OpenAI`, `ImageGenerationTool`, `McpServerTool`, `ToolSearchTool` | Allowed domains and source URLs. [Vector stores](https://developers.openai.com/api/docs/guides/tools-file-search) return snippets and scores with `include_results`. The [image](https://developers.openai.com/api/docs/guides/tools-image-generation) is in the corresponding response’s `parts` at `output_part`. |
+| [Anthropic Messages](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector) | `WebSearchTool`, `WebFetchTool`, `McpServerTool`, `ToolSearchTool` | Use caps, domain filters, URLs, text or PDF. `use_cache` requires 20260309 or later, `response_inclusion` requires 20260318. MCP supports allowlists or blocklists. |
+| [Gemini](https://ai.google.dev/gemini-api/docs/file-search) | `WebSearchTool`, `WebFetchTool`, `GoogleMapsTool`, `FileSearchTool::Gemini` | [URL Context](https://ai.google.dev/gemini-api/docs/url-context) takes no options. Maps accepts coordinates and a widget. Use `store_names` for file search with filters and page numbers, separately from other built-ins. |
+| [Vertex AI](https://cloud.google.com/vertex-ai/generative-ai/docs/grounding/grounding-with-google-maps) | `WebSearchTool`, `WebFetchTool`, `GoogleMapsTool` | Domain exclusions for search. Results include URLs, titles and place IDs. |
+| [xAI Responses](https://docs.grok.com/developers/tools/web-search) | `WebSearchTool`, `XSearchTool`, `McpServerTool` | Up to five domains or 20 [X handles](https://docs.grok.com/developers/tools/x-search) without @, dates, source links and citations. |
+| [Z.ai](https://docs.z.ai/api-reference/llm/chat-completion) | `WebSearchTool`, `RetrievalTool` | Context size and links from `web_search`. Knowledge retrieval by `knowledge_id` may return only the answer text. |
+| [Mistral Chat](https://github.com/ag2ai/ag2/blob/v1.4.5/ag2/config/mistral/mistral_client.py) | `ImageGenerationTool` | No options. The client returns the image URL and leaves downloading to the application. |
+
+Other configurations, including OpenAI Chat Completions and Decisions, reject `.builtin(...)`. Checks before HTTP cover the tool type, option combinations, overrides in `extra_body` and references to this round’s functions. For [tool search](https://developers.openai.com/api/docs/guides/tools-tool-search), list registered functions in `ToolSearchTool.defer`. The service discovers functions. Invoking a selected function still goes through local checks and approval.
+
+Only connect a trusted HTTPS [remote MCP](https://developers.openai.com/api/docs/guides/tools-connectors-mcp) server. The provider receives credentials and can invoke tools without local approval. OpenAI uses `require_approval: never`. Set a nonempty `allowed_tools` to restrict access. All server tools are available by default. Local tool-call limits do not cover provider actions.
+
+Read `builtin_results` for one model response on `ModelResponse` or all rounds of a run on `AgentReply`. History records paired call and result observations. Replaying these observations cannot invoke local functions. Returned content, arguments and retrieved documents can be sensitive. The [loopback checks](../../crates/ag2/tests/builtin.rs) and [Python comparison](../../tests/compatibility/compare_builtins.py) need no paid credentials.
+
 ## Providers
 
 Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::new("my-model")`. Use `.base_url(...)` to select a custom endpoint and `.streaming(true)` for streamed text. Only select trusted endpoints because requests can include credentials and conversation history.

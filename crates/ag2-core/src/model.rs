@@ -132,6 +132,9 @@ pub struct ModelResponse {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Input>,
     pub tool_calls: Vec<ToolCall>,
+    /// Already executed remotely, never part of the local dispatch queue.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub builtin_results: Vec<crate::builtin::BuiltinResult>,
     pub usage: Usage,
     /// Optional provider counters. Use set_usage to keep the basic counters in sync.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -273,6 +276,19 @@ pub trait Provider: Send + Sync + 'static {
     /// description without changing the saved schema or the local decoder.
     fn request_schema(&self, spec: &crate::ResponseSchemaSpec) -> Value {
         spec.json_schema.clone()
+    }
+    /// Configure a provider-executed tool before wrapping this provider.
+    fn builtin(self, tool: impl Into<crate::builtin::BuiltinTool>) -> Result<Self, Error>
+    where
+        Self: Sized,
+    {
+        let provider = self
+            .model_ref()
+            .map_or_else(|| "provider".into(), |m| m.provider);
+        Err(Error::Config(format!(
+            "{provider} does not support {}",
+            tool.into().name()
+        )))
     }
     /// Remote files are opt-in. Unsupported operations fail before transport.
     fn files(&self) -> crate::FilesApi {

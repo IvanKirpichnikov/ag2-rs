@@ -115,6 +115,11 @@ impl Output {
                 }
                 self.pending.insert(index);
             }
+            Item::Hosted(_, saved) => {
+                if done {
+                    *saved = item.clone();
+                }
+            }
             Item::Other(_) => {}
         }
         Ok(())
@@ -226,7 +231,9 @@ impl Output {
                         out.push_part(entry.into_input());
                     }
                 }
-                Item::Image(Some(part)) => out.push_part(part),
+                Item::Image(Some(part)) => super::builtin::generated_image(part, out),
+                Item::Hosted(_, item) if !item.is_null() => super::builtin::decode(&item, out),
+                Item::Hosted(_, _) => return Err(config.error("incomplete hosted tool output")),
                 Item::Image(None) => return Err(config.error("incomplete image stream")),
                 Item::Function(call) => {
                     if incomplete {

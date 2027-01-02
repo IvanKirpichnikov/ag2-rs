@@ -17,6 +17,8 @@ provider_config!(
 
 #[async_trait]
 impl Provider for GeminiConfig {
+    ag2_http::builtin_tools!(ag2_http::google::gemini);
+
     fn files(&self) -> ag2_core::FilesApi {
         ag2_http::files::Protocol::Gemini.files(&self.0)
     }

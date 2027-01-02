@@ -14,6 +14,8 @@ provider_config!(
     "https://api.anthropic.com"
 );
 
+mod builtin;
+
 fn content(message: &ag2_core::Message) -> Result<Value, Error> {
     use ag2_core::{BinaryType as Kind, Part};
     if message.parts.is_empty() {
@@ -123,6 +125,7 @@ fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
                     })
                     .cloned()
                     .collect();
+                let offset = blocks.len();
                 if !message.parts.is_empty()
                     && let Value::Array(parts) = content(&message)?
                 {
@@ -135,6 +138,7 @@ fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
                         "type":"tool_use","id":call.id,"name":call.name,"input":call.arguments
                     })
                 }));
+                builtin::restore(&mut blocks, &message.metadata, offset);
                 messages.push(json!({"role":"assistant","content":blocks}));
             }
             Role::User => messages.push(json!({"role":"user","content":content(&message)?})),
@@ -163,6 +167,7 @@ fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
         });
         body["output_config"]["format"] = json!({"type":"json_schema","schema":schema});
     }
+    config.apply_builtins(&mut body, &request.tools)?;
     Ok(body)
 }
 
@@ -184,6 +189,8 @@ fn extend(target: &mut Value, text: &Value) {
 
 #[async_trait]
 impl Provider for AnthropicConfig {
+    ag2_http::builtin_tools!(builtin::map);
+
     fn files(&self) -> ag2_core::FilesApi {
         ag2_http::files::Protocol::Anthropic.files(&self.0)
     }
@@ -212,8 +219,15 @@ impl Provider for AnthropicConfig {
             .request(path, body(config, request)?)?
             .header("anthropic-version", "2023-06-01")
             .header("x-api-key", config.key_header(&["ANTHROPIC_API_KEY"])?);
+        let mut betas = Vec::new();
         if files {
-            request = request.header("anthropic-beta", "files-api-2025-04-14");
+            betas.push("files-api-2025-04-14");
+        }
+        if config.has_builtin("mcp_server") {
+            betas.push("mcp-client-2025-11-20");
+        }
+        if !betas.is_empty() {
+            request = request.header("anthropic-beta", betas.join(","));
         }
         let mut events = config.send(request, Framing::Sse).await?;
         let mut out = ModelResponse::default();
@@ -300,6 +314,15 @@ impl Provider for AnthropicConfig {
                         Some("input_json_delta") => block
                             .partial
                             .push_str(delta["partial_json"].as_str().unwrap_or_default()),
+                        Some("citations_delta") if delta["citation"].is_object() => {
+                            if !block.value["citations"].is_array() {
+                                block.value["citations"] = json!([]);
+                            }
+                            block.value["citations"]
+                                .as_array_mut()
+                                .unwrap()
+                                .push(delta["citation"].clone());
+                        }
                         Some("thinking_delta") => {
                             extend(&mut block.value["thinking"], &delta["thinking"])
                         }
@@ -315,6 +338,7 @@ impl Provider for AnthropicConfig {
         if !done {
             return Err(config.error("incomplete response stream"));
         }
+        let mut hosted = builtin::Hosted::default();
         let mut thinking = vec![];
         for block in blocks.into_values() {
             let item = block.value;
@@ -345,9 +369,10 @@ impl Provider for AnthropicConfig {
                     )?);
                 }
                 Some("thinking" | "redacted_thinking") => thinking.push(item),
-                _ => {}
+                _ => hosted.receive(item, block.partial, &mut out)?,
             }
         }
+        hosted.finish(&mut out);
         if !thinking.is_empty() {
             out.metadata["anthropic_thinking"] = json!(thinking);
         }

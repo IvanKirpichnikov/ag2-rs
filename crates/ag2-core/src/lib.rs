@@ -1,5 +1,6 @@
 //! Typed model, execution and persistence contracts for AG2.
 #![forbid(unsafe_code)]
+pub mod builtin;
 mod compact;
 pub use compact::*;
 mod assembly;

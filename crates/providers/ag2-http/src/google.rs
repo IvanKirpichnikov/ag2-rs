@@ -82,6 +82,9 @@ fn tool_response(message: &ag2_core::Message, id: &str, name: &str) -> Result<Va
     Ok(json!({"functionResponse":response}))
 }
 
+mod builtin;
+pub use builtin::{gemini, vertex};
+
 pub fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
     let mut contents = vec![];
     let mut system = vec![];
@@ -139,6 +142,7 @@ pub fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
                     names.insert(call.id, call.name);
                     parts.push(part);
                 }
+                builtin::restore(&mut parts, &message.metadata);
                 contents.push(json!({"role":"model","parts":parts}));
             }
             Role::Tool => {
@@ -182,6 +186,7 @@ pub fn body(config: &Settings, request: ModelRequest) -> Result<Value, Error> {
             }).collect();
         body["tools"] = json!([{"functionDeclarations":functions}]);
     }
+    config.apply_builtins(&mut body, &request.tools)?;
     Ok(body)
 }
 
@@ -253,6 +258,7 @@ pub async fn decode(
     out.metadata["provider"] = json!(provider);
     out.metadata["model"] = json!(config.model);
     let mut received = false;
+    let mut hosted = builtin::Hosted::default();
     let mut usage = json!({});
     while let Some(event) = events.next().await? {
         if !event["promptFeedback"]["blockReason"].is_null() {
@@ -279,12 +285,13 @@ pub async fn decode(
             continue;
         }
         received = true;
+        hosted.candidate(candidate);
         for part in candidate["content"]["parts"]
             .as_array()
             .into_iter()
             .flatten()
         {
-            if part["thought"] == true {
+            if part["thought"] == true || hosted.part(part, &mut out)? {
                 continue;
             }
             if let Some(input) = output_part(part, config)? {
@@ -311,6 +318,7 @@ pub async fn decode(
     if !received || (config.streaming && !events.done && out.metadata["finish_reason"].is_null()) {
         return Err(config.error("missing or incomplete candidate"));
     }
+    hosted.finish(&mut out);
     let count = |key: &str| usage[key].as_u64();
     let sum = ag2_core::UsageDetails::sum;
     out.set_usage(ag2_core::UsageDetails {

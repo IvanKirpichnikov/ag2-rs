@@ -26,7 +26,22 @@ impl ModelResponse {
                 "model text disagrees with output parts".into(),
             ));
         }
-        for input in &self.parts {
+        let mut ids = std::collections::HashSet::new();
+        for action in &self.builtin_results {
+            if action.id.trim().is_empty()
+                || action.name.trim().is_empty()
+                || !ids.insert(&action.id)
+            {
+                return Err(Error::Provider(
+                    "missing or duplicate hosted action identity".into(),
+                ));
+            }
+        }
+        let hosted = self
+            .builtin_results
+            .iter()
+            .flat_map(|action| &action.result.parts);
+        for input in self.parts.iter().chain(hosted) {
             let valid = match &input.part {
                 Part::Binary(b) => !b.data.is_empty() && !b.media_type.trim().is_empty(),
                 Part::Text { .. } => true,

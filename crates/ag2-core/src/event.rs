@@ -110,7 +110,9 @@ impl TryFrom<Value> for Event {
                     calls,
                 }
             }
-            _ if kind.starts_with("ag2.events.lifecycle.")
+            _ if kind.starts_with("ag2.events.tool_events.Builtin")
+                || kind.starts_with("ag2.config.")
+                || kind.starts_with("ag2.events.lifecycle.")
                 || kind.starts_with("ag2.events.task_events.")
                 || kind.starts_with("ag2.events.delegation.") =>
             {
@@ -210,13 +212,39 @@ impl Event {
     }
     pub fn result(call: &ToolCall, result: impl Into<ToolResult>) -> Self {
         let output = result.into();
-        let parts = output.parts.iter().map(Input::to_event).collect::<Vec<_>>();
-        let metadata = escape(&Value::Object(output.metadata));
+
         Self::ToolResult(json!({
             "__event__":"ag2.events.tool_events.ToolResultEvent","created_at":now(),
-            "parent_id":call.id,"name":call.name,"result":{"__dataclass__":"ag2.events.tool_events.ToolResult",
-            "data":{"parts":parts,"final":output.final_answer,"metadata":metadata}}
+            "parent_id":call.id,"name":call.name,"result":result_data(&output)
         }))
+    }
+    pub(crate) fn builtin(action: &crate::builtin::BuiltinResult) -> [Event; 2] {
+        let call = crate::BuiltinCallInfo {
+            id: action.id.clone(),
+            name: action.name.clone(),
+            arguments: action.arguments.to_string(),
+            fields: [
+                ("created_at".into(), json!(now())),
+                ("vendor_metadata".into(), json!({})),
+                ("source".into(), Value::Null),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let result = crate::BuiltinResultInfo {
+            parent_id: action.id.clone(),
+            result: result_data(&action.result),
+            fields: [
+                ("created_at".into(), json!(now())),
+                ("name".into(), json!(action.name)),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        [
+            Observation::BuiltinToolCall(call).into(),
+            Observation::BuiltinToolResult(result).into(),
+        ]
     }
     /// Read the first final result in model call order, including on recovery.
     pub(crate) fn final_reply(&self) -> Result<Option<(String, Value, Event)>, Error> {
@@ -245,6 +273,10 @@ impl Event {
     pub fn tool_output(&self) -> Result<ToolResult, Error> {
         match self {
             Self::ToolResult(v) => tool_result(v),
+            Self::Observation(o) => o
+                .builtin_result()
+                .ok_or_else(|| Error::Config("expected a tool result".into()))
+                .and_then(|info| decode_result(&info.result["data"])),
             _ => Err(Error::Config("expected a tool result".into())),
         }
     }
@@ -459,7 +491,15 @@ pub(crate) fn tool_result(value: &Value) -> Result<ToolResult, Error> {
     if value["__event__"] != "ag2.events.tool_events.ToolResultEvent" {
         return Err(Error::UnsupportedEvent(value["__event__"].to_string()));
     }
-    let data = &value["result"]["data"];
+    decode_result(&value["result"]["data"])
+}
+fn result_data(output: &ToolResult) -> Value {
+    let parts = output.parts.iter().map(Input::to_event).collect::<Vec<_>>();
+    let metadata = escape(&Value::Object(output.metadata.clone()));
+    json!({"__dataclass__":"ag2.events.tool_events.ToolResult",
+            "data":{"parts":parts,"final":output.final_answer,"metadata":metadata}})
+}
+fn decode_result(data: &Value) -> Result<ToolResult, Error> {
     Ok(ToolResult {
         parts: inputs(data)?,
         final_answer: data["final"].as_bool().unwrap_or(false),

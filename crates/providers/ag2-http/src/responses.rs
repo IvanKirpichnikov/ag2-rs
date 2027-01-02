@@ -3,6 +3,8 @@ use crate::{Events, Framing, Settings, chat};
 use ag2_core::{DeltaSink, Error, ModelRequest, ModelResponse, Role};
 use serde_json::{Value, json};
 
+mod builtin;
+pub use builtin::{openai, xai};
 mod item;
 mod output;
 
@@ -166,6 +168,7 @@ async fn send(
     if config.extra_body["store"] == false {
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
+    config.apply_builtins(&mut body, &request.tools)?;
     let builder = config
         .request("responses", body)?
         .bearer_auth(config.require_key(&[key])?);
@@ -176,6 +179,7 @@ fn metadata(out: &mut ModelResponse, response: &Value, finish: &Value) {
     for (key, value) in [
         ("model", &response["model"]),
         ("response_id", &response["id"]),
+        ("citations", &response["citations"]),
         ("finish_reason", finish),
     ] {
         if !value.is_null() {

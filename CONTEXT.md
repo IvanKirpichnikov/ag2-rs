@@ -20,6 +20,9 @@ Work tracked for an owner, with progress and one terminal outcome. A background 
 
 ### Tools and recovery
 
+**Provider action (действие провайдера)**
+A tool call handled by the model service. Its observations can carry sources and artifacts. They create no pending local work.
+
 **Tool batch (пакет вызовов)**
 The ordered tool calls requested in one model response. Call identifiers are unique within the batch and may recur in a later batch.
 
