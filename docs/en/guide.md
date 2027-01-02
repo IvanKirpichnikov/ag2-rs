@@ -355,6 +355,52 @@ Only connect a trusted HTTPS [remote MCP](https://developers.openai.com/api/docs
 
 Read `builtin_results` for one model response on `ModelResponse` or all rounds of a run on `AgentReply`. History records paired call and result observations. Replaying these observations cannot invoke local functions. Returned content, arguments and retrieved documents can be sensitive. The [loopback checks](../../crates/ag2/tests/builtin.rs) and [Python comparison](../../tests/compatibility/compare_builtins.py) need no paid credentials.
 
+## Provider code execution
+
+Pass `ag2::builtin::CodeExecutionTool::Auto` to `.builtin(...)?`. The service executes the code. Read `builtin_results` for commands, stdout, stderr and files where supported. The assistant’s answer stays in `body`.
+
+| Provider | Tool | Result |
+| --- | --- | --- |
+| [OpenAI Responses](https://developers.openai.com/api/docs/guides/tools-code-interpreter) | Interpreter with an automatic or selected container | Logs, images, container ID and file citations from annotations |
+| [OpenAI Responses shell](https://developers.openai.com/api/docs/guides/tools-shell) | `ShellTool::default()`, `ShellTool::Auto { allowed_domains }` or `container.shell()?` | Outputs paired by `call_id`, exit code or timeout. Subscribers see `ShellCommandChunk` and `ShellOutputChunk` only during execution |
+| [Anthropic](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) | `Auto` or `CodeExecutionTool::Anthropic(version)` | Output, return code, errors, files and container details in `reply.metadata["container"]` |
+| [Gemini](https://ai.google.dev/gemini-api/docs/code-execution) and Vertex AI | `Auto` | Code, language, outcome and output |
+| [xAI Responses](https://docs.grok.com/developers/tools/code-execution) | `Auto` | Code and any outputs the service returns |
+
+### OpenAI containers
+
+`ag2-openai` provides [container management](https://developers.openai.com/api/reference/resources/containers/methods/create). Enable the `openai` feature on `ag2`. Live containers and model calls may incur charges.
+
+```rust
+use ag2::{Agent, Error, Provider, config::{OpenAIResponsesConfig, containers::*}};
+
+async fn report(provider: OpenAIResponsesConfig) -> Result<String, Error> {
+    let manager = provider.containers();
+    let mut owned = manager.create(CreateContainer {
+        expires_after: Some(ExpiresAfter { minutes: 20 }),
+        memory_limit: Some(MemoryLimit::Gb4),
+        ..CreateContainer::new("workspace")
+    }).await?;
+    let result = async {
+        let model = provider.builtin(owned.code_interpreter()?)?;
+        let reply = Agent::new("analyst", model).ask("Compute 6 * 7").await?;
+        for file in ContainerFile::citations(&reply.parts)? {
+            let bytes = owned.download(&file).await?;
+            println!("{} bytes", bytes.data.len());
+        }
+        Ok(reply.body)
+    }.await;
+    owned.release().await?;
+    result
+}
+```
+
+`create` returns the owner. Call `release().await` explicitly and retry on the same handle if deletion fails. Dropping a handle never deletes a remote resource. Use `manager.select(id).await?` to borrow an existing container for execution and file access. Only the owner can release it.
+
+`info().expires_at()` estimates expiration in Unix seconds based on the last known activity. `refresh().await` updates status and expiry. `files().await` reads all pages and `download` checks the container ID. Keep history private because it can contain source code, execution output and filenames.
+
+Run the [loopback example](../../crates/ag2/examples/managed_code.rs) with `cargo run -p ag2 --features openai --example managed_code`. The [tests](../../crates/ag2/tests/managed_code.rs) and [AG2 comparison](../../tests/compatibility/compare_containers.py) need no paid accounts.
+
 ## Providers
 
 Pass a model name to a constructor in `ag2::config`, for example `OllamaConfig::new("my-model")`. Use `.base_url(...)` to select a custom endpoint and `.streaming(true)` for streamed text. Only select trusted endpoints because requests can include credentials and conversation history.

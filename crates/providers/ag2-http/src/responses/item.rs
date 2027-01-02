@@ -111,12 +111,64 @@ impl Text {
     }
 }
 
+/// An announcement may omit identifiers. Once observed, IDs and the
+/// completed execution payload may never be rewritten by a later snapshot.
+#[derive(Default)]
+pub(super) struct Hosted {
+    name: String,
+    call_id: String,
+    server_label: String,
+    container_id: String,
+    pub done: Option<Value>,
+}
+
+impl Hosted {
+    pub fn update(&mut self, item: &Value, done: bool, config: &Settings) -> Result<(), Error> {
+        identify(&mut self.name, &item["name"], config)?;
+        identify(&mut self.call_id, &item["call_id"], config)?;
+        identify(&mut self.server_label, &item["server_label"], config)?;
+        identify(&mut self.container_id, &item["container_id"], config)?;
+        if !done {
+            return Ok(());
+        }
+        if let Some(first) = &self.done {
+            let keys: &[&str] = match item["type"].as_str() {
+                Some("shell_call") => &["action", "environment", "status"],
+                Some("shell_call_output") => &["output", "status"],
+                Some("code_interpreter_call" | "code_execution_call") => {
+                    &["code", "outputs", "status"]
+                }
+                Some("mcp_call") => &["arguments", "output", "status"],
+                _ => &[],
+            };
+            for key in keys {
+                if !first[key].is_null() && first[key] != item[key] {
+                    return Err(config.error("contradictory completed server action"));
+                }
+            }
+        }
+        let mut final_item = item.clone();
+        for (key, value) in [
+            ("call_id", &self.call_id),
+            ("name", &self.name),
+            ("server_label", &self.server_label),
+            ("container_id", &self.container_id),
+        ] {
+            if !value.is_empty() && final_item[key].is_null() {
+                final_item[key] = Value::String(value.clone());
+            }
+        }
+        self.done = Some(final_item);
+        Ok(())
+    }
+}
+
 pub(super) enum Item {
     Message(BTreeMap<u64, Text>),
     Image(Option<Input>),
     Function(Function),
     Reasoning(Value),
-    Hosted(String, Value),
+    Hosted(String, Hosted),
     Other(String),
 }
 
@@ -127,10 +179,17 @@ impl Item {
             "image_generation_call" => Self::Image(None),
             "function_call" => Self::Function(Function::default()),
             "reasoning" => Self::Reasoning(Value::Null),
-            "web_search_call" | "x_search_call" | "file_search_call" | "mcp_call"
-            | "mcp_list_tools" | "tool_search_call" | "tool_search_output" => {
-                Self::Hosted(kind.into(), Value::Null)
-            }
+            "web_search_call"
+            | "x_search_call"
+            | "file_search_call"
+            | "mcp_call"
+            | "mcp_list_tools"
+            | "tool_search_call"
+            | "tool_search_output"
+            | "shell_call"
+            | "shell_call_output"
+            | "code_interpreter_call"
+            | "code_execution_call" => Self::Hosted(kind.into(), Hosted::default()),
             other => Self::Other(other.into()),
         }
     }

@@ -156,6 +156,14 @@ impl From<Event> for Value {
     }
 }
 impl Event {
+    /// Stream-only notifications must not be copied into a parent's history.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::TextChunk(_) | Self::TextDelta(_) | Self::PartDelta(_)
+        ) || matches!(self,Self::Observation(o) if matches!(o.as_ref(), Observation::ShellCommandChunk(_) | Observation::ShellOutputChunk(_) |
+            Observation::TransientChild(_) | Observation::TransientDown(_)))
+    }
     pub fn request(inputs: impl Into<Prompt>) -> Self {
         let parts = inputs
             .into()

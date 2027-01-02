@@ -249,6 +249,17 @@ impl DeltaSink {
             }
         }
     }
+    /// Send a transient server action to event subscribers only.
+    pub async fn transient(&self, observation: crate::Observation) -> Result<(), Error> {
+        let event = Event::from(observation);
+        if !event.is_transient() {
+            return Err(Error::Config("expected a transient observation".into()));
+        }
+        if let Some(Destination::Stream(bus, id)) = &self.0 {
+            bus.publish(id, event).await?;
+        }
+        Ok(())
+    }
     pub fn for_stream(bus: Arc<dyn EventBus>, id: impl Into<String>) -> Self {
         Self(Some(Destination::Stream(bus, id.into())))
     }

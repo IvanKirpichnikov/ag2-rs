@@ -2,6 +2,7 @@
 //! All three use `OPENAI_API_KEY` unless overridden with `api_key`. A custom
 //! `base_url` should include the API version (e.g. `http://localhost:8000/v1`).
 #![forbid(unsafe_code)]
+pub mod containers;
 mod decisions;
 pub use decisions::OpenAIDecisionsConfig;
 

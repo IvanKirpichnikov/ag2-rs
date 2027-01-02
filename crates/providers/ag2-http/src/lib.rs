@@ -112,6 +112,19 @@ pub struct Settings {
     builtins: Vec<builtin::Entry>,
 }
 
+/// Check a single opaque path segment before composing a resource URL.
+pub fn resource_id(id: &str) -> Result<&str, Error> {
+    if id.is_empty()
+        || matches!(id, "." | "..")
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c))
+    {
+        return Err(Error::Config("invalid provider resource ID".into()));
+    }
+    Ok(id)
+}
+
 impl Settings {
     pub fn new(provider: &'static str, model: String, base_url: &str) -> Self {
         Self {
@@ -172,6 +185,20 @@ impl Settings {
 
     pub fn error(&self, description: &str) -> Error {
         Error::Provider(format!("{}: {description}", self.provider))
+    }
+
+    /// File and container requests share the HTTP client and timeout.
+    /// Model-specific body overrides never apply to these endpoints.
+    pub fn resource(&self, method: reqwest::Method, url: &str) -> Result<RequestBuilder, Error> {
+        let client = self
+            .client
+            .as_ref()
+            .ok_or_else(|| self.error("cannot initialize HTTP client"))?;
+        let mut builder = client.request(method, url);
+        if let Some(timeout) = self.timeout {
+            builder = builder.timeout(timeout);
+        }
+        Ok(builder)
     }
 
     pub fn request(&self, path: &str, mut body: Value) -> Result<RequestBuilder, Error> {

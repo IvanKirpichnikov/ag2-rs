@@ -10,6 +10,9 @@ pub fn vertex(tool: BuiltinTool) -> Result<Declaration, Error> {
 }
 fn map(tool: BuiltinTool, vertex: bool) -> Result<Declaration, Error> {
     let mut declaration = match tool {
+        BuiltinTool::CodeExecution(CodeExecutionTool::Auto) => {
+            Declaration::new(json!({"codeExecution":{}}))
+        }
         BuiltinTool::WebSearch(w) => {
             check(
                 w.version.is_none()
@@ -92,6 +95,7 @@ pub(super) struct Hosted {
     grounding: Value,
     urls: Value,
     parts: Vec<Value>,
+    pending_code: Option<usize>,
 }
 
 fn operation(block: &Value) -> Option<&'static str> {
@@ -104,7 +108,21 @@ fn operation(block: &Value) -> Option<&'static str> {
     }
 }
 
+const SERVER_FIELDS: &[&str] = &[
+    "toolCall",
+    "toolResponse",
+    "executableCode",
+    "codeExecutionResult",
+    "thoughtSignature",
+];
+
 impl Hosted {
+    fn save(&mut self, part: &Value, out: &ModelResponse) {
+        self.parts.push(
+            json!({"index":out.parts.len()+out.tool_calls.len()+self.parts.len(),
+            "part":select(part,SERVER_FIELDS)}),
+        );
+    }
     pub fn candidate(&mut self, candidate: &Value) {
         for (src, dest) in [
             ("groundingMetadata", &mut self.grounding),
@@ -119,6 +137,36 @@ impl Hosted {
     }
 
     pub fn part(&mut self, part: &Value, out: &mut ModelResponse) -> Result<bool, Error> {
+        let code = &part["executableCode"];
+        let result = &part["codeExecutionResult"];
+        if code.is_object() || result.is_object() {
+            let malformed = || Error::Provider("inconsistent Google code execution result".into());
+            if ["toolCall", "toolResponse", "functionCall"]
+                .iter()
+                .any(|key| part[key].is_object())
+                || code.is_object() && result.is_object()
+            {
+                return Err(malformed());
+            }
+            if code.is_object() {
+                if self.pending_code.is_some() || !code["code"].is_string() {
+                    return Err(malformed());
+                }
+                self.pending_code = Some(out.builtin_results.len());
+                out.builtin_results.push(record(
+                    &Value::Null,
+                    "code_execution",
+                    Value::Object(select(code, &["code", "language"])),
+                ));
+            } else {
+                let i = self.pending_code.take().ok_or_else(malformed)?;
+                let action = &mut out.builtin_results[i];
+                crate::builtin::text(action, &result["output"]);
+                action.result.metadata.extend(select(result, &["outcome"]));
+            }
+            self.save(part, out);
+            return Ok(true);
+        }
         let call = &part["toolCall"];
         let response = &part["toolResponse"];
         if !call.is_object() && !response.is_object() {
@@ -154,14 +202,16 @@ impl Hosted {
             }
             out.builtin_results.push(action);
         }
-        self.parts.push(
-            json!({"index":out.parts.len()+out.tool_calls.len()+self.parts.len(),
-            "part":select(part,&["toolCall","toolResponse","thoughtSignature"])}),
-        );
+        self.save(part, out);
         Ok(true)
     }
 
-    pub fn finish(self, out: &mut ModelResponse) {
+    pub fn finish(self, out: &mut ModelResponse) -> Result<(), Error> {
+        if self.pending_code.is_some() {
+            return Err(Error::Provider(
+                "missing Google code execution result".into(),
+            ));
+        }
         if !self.parts.is_empty() {
             out.metadata["gemini_server_parts"] = Value::Array(self.parts);
         }
@@ -249,6 +299,7 @@ impl Hosted {
                 &["groundingSupports", "searchEntryPoint", "retrievalMetadata"],
             ));
         }
+        Ok(())
     }
 }
 
@@ -259,19 +310,16 @@ pub(super) fn restore(parts: &mut Vec<Value>, metadata: &Value) {
         .flatten()
     {
         let part = &saved["part"];
-        if (operation(&part["toolCall"]).is_some() || operation(&part["toolResponse"]).is_some())
+        if (operation(&part["toolCall"]).is_some()
+            || operation(&part["toolResponse"]).is_some()
+            || part["executableCode"].is_object()
+            || part["codeExecutionResult"].is_object())
             && let Some(i) = saved["index"]
                 .as_u64()
                 .and_then(|i| usize::try_from(i).ok())
                 .filter(|i| *i <= parts.len())
         {
-            parts.insert(
-                i,
-                Value::Object(select(
-                    part,
-                    &["toolCall", "toolResponse", "thoughtSignature"],
-                )),
-            );
+            parts.insert(i, Value::Object(select(part, SERVER_FIELDS)));
         }
     }
 }

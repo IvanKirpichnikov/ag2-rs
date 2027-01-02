@@ -33,6 +33,8 @@ tools! {
     ToolSearch(ToolSearchTool) => "tool_search",
     XSearch(XSearchTool) => "x_search",
     Retrieval(RetrievalTool) => "retrieval",
+    CodeExecution(CodeExecutionTool) => "code_execution",
+    Shell(ShellTool) => "shell",
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -237,6 +239,42 @@ pub struct XSearchTool {
 pub struct RetrievalTool {
     pub knowledge_id: String,
     pub prompt_template: Option<String>,
+}
+
+/// Select the provider's managed code interpreter. A container reference
+/// applies only to OpenAI. Anthropic versions are endpoint-specific.
+#[derive(Clone, Default)]
+pub enum CodeExecutionTool {
+    #[default]
+    Auto,
+    Container(String),
+    Anthropic(CodeExecutionVersion),
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub enum CodeExecutionVersion {
+    #[serde(rename = "code_execution_20250825")]
+    V20250825,
+    #[serde(rename = "code_execution_20260120")]
+    V20260120,
+    #[serde(rename = "code_execution_20260521")]
+    V20260521,
+}
+
+/// OpenAI hosted shell. There is deliberately no local execution mode.
+/// Reference environments inherit the container's existing network policy.
+#[derive(Clone)]
+pub enum ShellTool {
+    Auto { allowed_domains: Vec<String> },
+    Container(String),
+}
+
+impl Default for ShellTool {
+    fn default() -> Self {
+        Self::Auto {
+            allowed_domains: Vec::new(),
+        }
+    }
 }
 
 /// A provider action and its outcome. Even a result with an identically

@@ -91,11 +91,10 @@ impl Route {
             inner,
             fields,
         };
-        let observation = match event {
-            Event::TextChunk(_) | Event::TextDelta(_) | Event::PartDelta(_) => {
-                Observation::TransientChild(route)
-            }
-            _ => Observation::Child(route),
+        let observation = if event.is_transient() {
+            Observation::TransientChild(route)
+        } else {
+            Observation::Child(route)
         };
         observation.into()
     }
@@ -191,12 +190,7 @@ impl EventBus for Route {
     async fn publish(&self, id: &str, event: Event) -> Result<(), Error> {
         let envelope = self.envelope(&event)?;
         let started = matches!(&event, Event::Observation(o) if matches!(o.as_ref(), Observation::TaskStarted(info) if info.task_id == self.task_id));
-        if !started
-            && !matches!(
-                &event,
-                Event::TextDelta(_) | Event::TextChunk(_) | Event::PartDelta(_)
-            )
-        {
+        if !started && !event.is_transient() {
             self.write(&envelope).await?;
         }
         self.deliver(id, event, envelope).await

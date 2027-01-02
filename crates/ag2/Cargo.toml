@@ -82,3 +82,6 @@ required-features = ["mcp"]
 [[example]]
 name = "memory"
 required-features = ["knowledge"]
+[[example]]
+name = "managed_code"
+required-features = ["openai"]

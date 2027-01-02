@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 
 pub fn map(tool: BuiltinTool) -> Result<Declaration, Error> {
     Ok(match tool {
+        BuiltinTool::CodeExecution(CodeExecutionTool::Auto) => {
+            code(CodeExecutionVersion::V20250825)
+        }
+        BuiltinTool::CodeExecution(CodeExecutionTool::Anthropic(version)) => code(version),
         BuiltinTool::WebSearch(w) => {
             check(
                 w.search_context_size.is_none(),
@@ -50,6 +54,10 @@ pub fn map(tool: BuiltinTool) -> Result<Declaration, Error> {
         }
         _ => return Err(unsupported("Anthropic", &tool)),
     })
+}
+
+fn code(version: CodeExecutionVersion) -> Declaration {
+    Declaration::new(json!({"name":"code_execution","type":version}))
 }
 
 fn fetch(w: WebFetchTool) -> Result<Declaration, Error> {
@@ -106,11 +114,17 @@ use std::collections::BTreeMap;
 fn name(block: &Value) -> Option<&'static str> {
     match block["type"].as_str()? {
         "server_tool_use" => match block["name"].as_str()? {
+            "code_execution" | "bash_code_execution" | "text_editor_code_execution" => {
+                Some("code_execution")
+            }
             "web_search" => Some("web_search"),
             "web_fetch" => Some("web_fetch"),
             "tool_search_tool_regex" | "tool_search_tool_bm25" => Some("tool_search"),
             _ => None,
         },
+        "code_execution_tool_result"
+        | "bash_code_execution_tool_result"
+        | "text_editor_code_execution_tool_result" => Some("code_execution"),
         "web_search_tool_result" => Some("web_search"),
         "web_fetch_tool_result" => Some("web_fetch"),
         "tool_search_tool_result" => Some("tool_search"),
@@ -216,6 +230,46 @@ fn result(r: &mut BuiltinResult, item: &Value) -> Result<(), Error> {
         return Ok(());
     }
     match r.name.as_str() {
+        "code_execution" => {
+            text(r, &c["stdout"]);
+            text(r, &c["stderr"]);
+            text(r, &c["content"]);
+            if let Some(lines) = c["lines"].as_array() {
+                let text = lines
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    r.result.parts.push(Input::text(text));
+                }
+            }
+            for file in c["content"].as_array().into_iter().flatten() {
+                if let Some(id) = file["file_id"].as_str() {
+                    ag2_http::resource_id(id)?;
+                    r.result.parts.push(Input::file_id(id, None));
+                }
+            }
+            r.result.metadata.extend(select(
+                c,
+                &[
+                    "return_code",
+                    "type",
+                    "file_type",
+                    "is_file_update",
+                    "start_line",
+                    "num_lines",
+                    "total_lines",
+                    "old_start",
+                    "old_lines",
+                    "new_start",
+                    "new_lines",
+                ],
+            ));
+            if c["type"] == "encrypted_code_execution_result" {
+                r.result.metadata.insert("encrypted".into(), json!(true));
+            }
+        }
         "web_search" => {
             for source in c.as_array().into_iter().flatten() {
                 if let Some(uri) = source["url"].as_str().filter(|s| !s.is_empty()) {

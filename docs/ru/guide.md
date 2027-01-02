@@ -355,6 +355,52 @@ async fn sources(model: &str) -> Result<(), Error> {
 
 Список `builtin_results` содержит наблюдаемые действия одного ответа в `ModelResponse` или всех раундов запуска в `AgentReply`. В истории это пары событий вызова и результата. При восстановлении они не запускают локальные функции. Содержимое ответов, аргументы и прочитанные документы могут быть конфиденциальными. [Проверки на локальном HTTP](../../crates/ag2/tests/builtin.rs) и [сравнение с Python](../../tests/compatibility/compare_builtins.py) не требуют платных ключей.
 
+## Исполнение кода у провайдера
+
+Подключите `ag2::builtin::CodeExecutionTool::Auto` через `.builtin(...)?`. Код исполняет сервис. Команды, stdout, stderr и файлы доступны через `builtin_results` в зависимости от API. Текст ответа ассистента остаётся в `body`.
+
+| Провайдер | Инструмент | Результат |
+| --- | --- | --- |
+| [OpenAI Responses](https://developers.openai.com/api/docs/guides/tools-code-interpreter) | Интерпретатор с автоматическим или выбранным контейнером | Журнал, изображения, ID контейнера и ссылки на файлы из аннотаций |
+| [OpenAI Responses, оболочка](https://developers.openai.com/api/docs/guides/tools-shell) | `ShellTool::default()`, `ShellTool::Auto { allowed_domains }` или `container.shell()?` | Результаты по `call_id`, код выхода или таймаут. `ShellCommandChunk` и `ShellOutputChunk` доступны подписчикам только во время выполнения |
+| [Anthropic](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) | `Auto` или `CodeExecutionTool::Anthropic(version)` | Вывод, код завершения, ошибки, файлы и сведения о контейнере в `reply.metadata["container"]` |
+| [Gemini](https://ai.google.dev/gemini-api/docs/code-execution) и Vertex AI | `Auto` | Код, язык, статус и вывод |
+| [xAI Responses](https://docs.grok.com/developers/tools/code-execution) | `Auto` | Код и возвращённые сервисом результаты |
+
+### Контейнеры OpenAI
+
+`ag2-openai` предоставляет [управление контейнерами](https://developers.openai.com/api/reference/resources/containers/methods/create). В пакете `ag2` включите флаг `openai`. Работа с реальным контейнером и вызовы модели могут быть платными.
+
+```rust
+use ag2::{Agent, Error, Provider, config::{OpenAIResponsesConfig, containers::*}};
+
+async fn report(provider: OpenAIResponsesConfig) -> Result<String, Error> {
+    let manager = provider.containers();
+    let mut owned = manager.create(CreateContainer {
+        expires_after: Some(ExpiresAfter { minutes: 20 }),
+        memory_limit: Some(MemoryLimit::Gb4),
+        ..CreateContainer::new("workspace")
+    }).await?;
+    let result = async {
+        let model = provider.builtin(owned.code_interpreter()?)?;
+        let reply = Agent::new("analyst", model).ask("Compute 6 * 7").await?;
+        for file in ContainerFile::citations(&reply.parts)? {
+            let bytes = owned.download(&file).await?;
+            println!("{} bytes", bytes.data.len());
+        }
+        Ok(reply.body)
+    }.await;
+    owned.release().await?;
+    result
+}
+```
+
+`create` возвращает владельца. Освободите ресурс через `release().await` и при ошибке повторите операцию с тем же объектом. Автоматического удаления при уничтожении объекта нет. Для временного доступа по существующему ID вызовите `manager.select(id).await?`. Полученный объект позволяет запускать код и читать файлы. Удалять контейнер с его помощью нельзя.
+
+`info().expires_at()` оценивает срок по последней известной активности в секундах Unix. `refresh().await` обновляет статус и оценку, `files().await` читает все страницы. `download` проверяет принадлежность файла. Храните историю как закрытые данные, поскольку она включает исходный код, результаты и имена файлов.
+
+[Пример с локальным сервером](../../crates/ag2/examples/managed_code.rs) выполняется командой `cargo run -p ag2 --features openai --example managed_code`. [Проверки](../../crates/ag2/tests/managed_code.rs) и [сравнение с AG2](../../tests/compatibility/compare_containers.py) работают без доступа к платным API.
+
 ## Провайдеры
 
 Передайте имя модели в конструктор, например `OllamaConfig::new("my-model")`. Конфигурации доступны в `ag2::config`. Для собственного HTTP-сервера используйте `.base_url(...)`, для потока текста — `.streaming(true)`. Указывайте только доверенные адреса, поскольку клиент передаёт серверу ключ и сообщения диалога.

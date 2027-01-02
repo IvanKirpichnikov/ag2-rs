@@ -256,6 +256,12 @@ impl Provider for AnthropicConfig {
                     }
                 }
             }
+            if message["container"].is_object() {
+                out.metadata["container"] = Value::Object(ag2_http::builtin::select(
+                    &message["container"],
+                    &["id", "expires_at"],
+                ));
+            }
             for (key, field) in [
                 ("id", "response_id"),
                 ("model", "model"),

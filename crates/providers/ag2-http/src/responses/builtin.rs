@@ -56,6 +56,27 @@ pub fn openai(tool: BuiltinTool) -> Result<Declaration, Error> {
                 "output_compression":i.output_compression,"partial_images":i.partial_images}),
             ))
         }
+        BuiltinTool::CodeExecution(CodeExecutionTool::Auto) => interpreter(json!({"type":"auto"})),
+        BuiltinTool::CodeExecution(CodeExecutionTool::Container(id)) => {
+            interpreter(json!(crate::resource_id(&id)?))
+        }
+        BuiltinTool::Shell(mode) => {
+            let environment = match mode {
+                ShellTool::Auto { allowed_domains } => {
+                    crate::builtin::domains(&allowed_domains, &[])?;
+                    let mut env = json!({"type":"container_auto"});
+                    if !allowed_domains.is_empty() {
+                        env["network_policy"] =
+                            json!({"type":"allowlist","allowed_domains":allowed_domains});
+                    }
+                    env
+                }
+                ShellTool::Container(id) => {
+                    json!({"type":"container_reference","container_id":crate::resource_id(&id)?})
+                }
+            };
+            Declaration::new(json!({"type":"shell","environment":environment}))
+        }
         BuiltinTool::Mcp(m) => mcp(m, false)?,
         BuiltinTool::ToolSearch(s) => {
             check(
@@ -69,6 +90,14 @@ pub fn openai(tool: BuiltinTool) -> Result<Declaration, Error> {
         }
         _ => return Err(unsupported("OpenAI Responses", &tool)),
     })
+}
+
+fn interpreter(container: Value) -> Declaration {
+    Declaration {
+        include: Some("code_interpreter_call.outputs"),
+        alias: Some("code_interpreter"),
+        ..Declaration::new(json!({"type":"code_interpreter","container":container}))
+    }
 }
 
 pub fn xai(tool: BuiltinTool) -> Result<Declaration, Error> {
@@ -109,6 +138,10 @@ pub fn xai(tool: BuiltinTool) -> Result<Declaration, Error> {
                 "enable_video_understanding":x.enable_video_understanding}),
             ))
         }
+        BuiltinTool::CodeExecution(CodeExecutionTool::Auto) => Declaration {
+            alias: Some("code_interpreter"),
+            ..Declaration::new(json!({"type":"code_interpreter"}))
+        },
         BuiltinTool::Mcp(m) => mcp(m, true)?,
         _ => return Err(unsupported("xAI", &tool)),
     })

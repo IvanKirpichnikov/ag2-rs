@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 mod builtin;
 pub use builtin::{openai, xai};
+mod execution;
 mod item;
 mod output;
 
@@ -151,6 +152,9 @@ async fn send(
                     .filter(|v| v["type"] == "reasoning")
                     .cloned(),
             );
+        }
+        if message.role == Role::Assistant && provider == "openai" {
+            execution::restore(&mut messages, &message.metadata["openai_execution"]);
         }
         if !message.content.is_empty() || !message.parts.is_empty() || message.tool_calls.is_empty()
         {

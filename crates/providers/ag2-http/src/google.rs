@@ -318,7 +318,7 @@ pub async fn decode(
     if !received || (config.streaming && !events.done && out.metadata["finish_reason"].is_null()) {
         return Err(config.error("missing or incomplete candidate"));
     }
-    hosted.finish(&mut out);
+    hosted.finish(&mut out)?;
     let count = |key: &str| usage[key].as_u64();
     let sum = ag2_core::UsageDetails::sum;
     out.set_usage(ag2_core::UsageDetails {

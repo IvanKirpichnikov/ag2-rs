@@ -73,28 +73,13 @@ impl HttpFiles {
         } else {
             id
         };
-        // One opaque segment. Avoid any reinterpretation as a path or query.
-        if key.is_empty()
-            || matches!(key, "." | "..")
-            || !key
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c))
-        {
-            return Err(Error::Config("invalid provider file ID".into()));
-        }
+        crate::resource_id(key).map_err(|_| Error::Config("invalid provider file ID".into()))?;
         Ok(format!("{}/{key}", self.endpoint()))
     }
 
     fn request(&self, method: Method, url: &str) -> Result<RequestBuilder, Error> {
         let cfg = &self.config;
-        let client = cfg
-            .client
-            .as_ref()
-            .ok_or_else(|| cfg.error("cannot initialize HTTP client"))?;
-        let mut builder = client.request(method, url);
-        if let Some(timeout) = cfg.timeout {
-            builder = builder.timeout(timeout);
-        }
+        let builder = cfg.resource(method, url)?;
         Ok(match self.protocol {
             Protocol::Anthropic => builder
                 .header("anthropic-version", "2023-06-01")

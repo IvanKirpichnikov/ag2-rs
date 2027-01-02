@@ -97,11 +97,44 @@ impl std::fmt::Debug for BuiltinResultInfo {
     }
 }
 
+/// Ephemeral output of a hosted shell. The same indices group chunks with
+/// the corresponding command in the terminal response.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShellChunk {
+    pub output_index: u64,
+    pub command_index: u64,
+    #[serde(flatten)]
+    pub fields: Map<String, Value>,
+}
+impl ShellChunk {
+    pub fn new(output_index: u64, command_index: u64) -> Self {
+        let mut fields = Map::new();
+        fields.insert("created_at".into(), json!(crate::event::now()));
+        Self {
+            output_index,
+            command_index,
+            fields,
+        }
+    }
+}
+impl std::fmt::Debug for ShellChunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellChunk")
+            .field("output_index", &self.output_index)
+            .field("command_index", &self.command_index)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Model-run, maintenance and delegation observations in AG2 1.4.5.
 /// Archive fields may contain private Python exception messages.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "__event__")]
 pub enum Observation {
+    #[serde(rename = "ag2.config.openai.events.OpenAIShellCommandChunk")]
+    ShellCommandChunk(ShellChunk),
+    #[serde(rename = "ag2.config.openai.events.OpenAIShellOutputChunk")]
+    ShellOutputChunk(ShellChunk),
     #[serde(rename = "ag2.events.tool_events.BuiltinToolCallEvent")]
     BuiltinToolCall(BuiltinCallInfo),
     #[serde(rename = "ag2.events.tool_events.BuiltinToolResultEvent")]

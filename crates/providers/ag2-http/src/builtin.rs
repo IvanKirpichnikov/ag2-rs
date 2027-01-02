@@ -85,7 +85,7 @@ pub fn names(list: &[String]) -> Result<(), Error> {
     )
 }
 
-fn domains(allowed: &[String], blocked: &[String]) -> Result<(), Error> {
+pub fn domains(allowed: &[String], blocked: &[String]) -> Result<(), Error> {
     check(
         allowed.is_empty() || blocked.is_empty(),
         "allowed and blocked domains conflict",

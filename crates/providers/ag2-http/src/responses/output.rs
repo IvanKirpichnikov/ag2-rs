@@ -115,11 +115,7 @@ impl Output {
                 }
                 self.pending.insert(index);
             }
-            Item::Hosted(_, saved) => {
-                if done {
-                    *saved = item.clone();
-                }
-            }
+            Item::Hosted(_, saved) => saved.update(item, done, config)?,
             Item::Other(_) => {}
         }
         Ok(())
@@ -135,6 +131,41 @@ impl Output {
         let index = position(&event["output_index"], config)?;
         let id = &event["item_id"];
         match kind {
+            "response.shell_call_command.delta" | "response.shell_call_output_content.delta" => {
+                let command = kind == "response.shell_call_command.delta";
+                self.slot(
+                    index,
+                    if command {
+                        "shell_call"
+                    } else {
+                        "shell_call_output"
+                    },
+                    id,
+                    config,
+                )?;
+                let command_index = position(&event["command_index"], config)?;
+                let delta = &event["delta"];
+                let mut chunk = ag2_core::ShellChunk::new(index, command_index);
+                let observation = if command {
+                    let content = delta
+                        .as_str()
+                        .ok_or_else(|| config.error("invalid shell command delta"))?;
+                    chunk
+                        .fields
+                        .insert("content".into(), Value::String(content.into()));
+                    ag2_core::Observation::ShellCommandChunk(chunk)
+                } else {
+                    if !id.is_string() || !delta.is_object() {
+                        return Err(config.error("invalid shell output delta"));
+                    }
+                    chunk.fields.insert("item_id".into(), id.clone());
+                    chunk
+                        .fields
+                        .extend(crate::builtin::select(delta, &["stdout", "stderr"]));
+                    ag2_core::Observation::ShellOutputChunk(chunk)
+                };
+                sink.transient(observation).await?;
+            }
             "response.output_item.added" | "response.output_item.done" => {
                 self.snapshot(index, &event["item"], kind.ends_with(".done"), config)?;
                 identify(&mut self.slots.get_mut(&index).unwrap().id, id, config)?;
@@ -220,9 +251,10 @@ impl Output {
         }
         let mut ids = HashSet::new();
         let mut calls = HashSet::new();
+        let mut execution = super::execution::Execution::default();
         let mut reasoning = vec![];
         for slot in self.slots.into_values() {
-            if !slot.id.is_empty() && !ids.insert(slot.id) {
+            if !slot.id.is_empty() && !ids.insert(slot.id.clone()) {
                 return Err(config.error("duplicate response item id"));
             }
             match slot.item {
@@ -232,8 +264,21 @@ impl Output {
                     }
                 }
                 Item::Image(Some(part)) => super::builtin::generated_image(part, out),
-                Item::Hosted(_, item) if !item.is_null() => super::builtin::decode(&item, out),
-                Item::Hosted(_, _) => return Err(config.error("incomplete hosted tool output")),
+                Item::Hosted(_, snapshot) => {
+                    let mut item = snapshot
+                        .done
+                        .ok_or_else(|| config.error("incomplete hosted tool output"))?;
+                    if !slot.id.is_empty() && item["id"].is_null() {
+                        item["id"] = Value::String(slot.id);
+                    }
+                    if item["type"] == "shell_call"
+                        && let Some(id) = item["call_id"].as_str()
+                        && !calls.insert(id.to_owned())
+                    {
+                        return Err(config.error("duplicate action id"));
+                    }
+                    execution.receive(&item, out, config)?;
+                }
                 Item::Image(None) => return Err(config.error("incomplete image stream")),
                 Item::Function(call) => {
                     if incomplete {
@@ -249,6 +294,7 @@ impl Output {
                 Item::Other(_) => {}
             }
         }
+        execution.finish(out, incomplete)?;
         if !reasoning.is_empty() {
             out.metadata["openai_reasoning"] = Value::Array(reasoning);
         }
