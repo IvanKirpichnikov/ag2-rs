@@ -296,18 +296,73 @@ async fn handoff_defers_a_crossed_threshold_and_aggregation_obeys_call_limits() 
     Ok(())
 }
 
+struct PausedMerge {
+    model: TestConfig,
+    started: Arc<tokio::sync::Notify>,
+    resume: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl Provider for PausedMerge {
+    async fn complete(
+        &self,
+        request: ModelRequest,
+        sink: DeltaSink,
+    ) -> Result<ModelResponse, Error> {
+        let response = self.model.complete(request, sink).await?;
+        if self.model.requests().len() == 1 {
+            self.started.notify_one();
+            self.resume.notified().await;
+        }
+        Ok(response)
+    }
+}
+
+struct BeforeMerge(Arc<tokio::sync::Notify>);
+#[async_trait::async_trait]
+impl AfterTurn for BeforeMerge {
+    async fn after_turn(&self, turn: &CompletedTurn<'_>) {
+        if turn.conversation_id == "second" {
+            self.0.notify_one();
+        }
+    }
+}
+
 #[tokio::test]
 async fn concurrent_conversations_merge_serially_and_each_new_call_reloads_memory()
 -> Result<(), Error> {
     let merges = TestConfig::new(["first", "second"]);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let model = PausedMerge {
+        model: merges.clone(),
+        started: started.clone(),
+        resume: resume.clone(),
+    };
     let config = KnowledgeConfig::new(Arc::new(MemoryKnowledgeStore::default()), "a")?
         .bootstrap(false)
         .aggregate(
             AggregateTrigger::on_end(),
-            AggregateStrategy::working_memory(merges.clone()).prompt("{existing}"),
+            AggregateStrategy::working_memory(model).prompt("{existing}"),
         );
-    let agent = Agent::new("desk", TestConfig::new(["done"])).plugin(config.plugin());
-    let _ = tokio::try_join!(agent.ask("one"), agent.ask("two"))?;
+    let agent = Agent::new("desk", TestConfig::new(["done"]))
+        .plugin(Plugin::new("before_merge", move |_| {
+            let hook = BeforeMerge(resume.clone());
+            async move { Ok(Some(PluginSession::new().after_turn(hook))) }
+        }))
+        .plugin(config.plugin());
+    let first = agent.conversation_with_id("first")?;
+    let second = agent.conversation_with_id("second")?;
+    // The first has read the old memory. The second reaches its merge before
+    // the first can write. Without a shared lock both prompts see "(empty)".
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::try_join!(first.ask("one"), async {
+            started.notified().await;
+            second.ask("two").await
+        })
+    })
+    .await
+    .expect("overlapping merges must finish")?;
     assert_eq!(merges.requests()[0].messages[0].content, "(empty)");
     assert_eq!(merges.requests()[1].messages[0].content, "first");
     assert_eq!(
